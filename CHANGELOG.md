@@ -17,6 +17,15 @@
   on the player the way PodBox fills `.scrobbler.log`, so both logs deduplicate.
 - Build the PodBox preparation engines and host codecs from PodBox
   `a438f3a`, adding full Unicode names, series numbers and current soundscan flags.
+- Keep a private, rotating application log (1 MiB × 3, owner-only on POSIX, with
+  credentials masked) for errors in the packaged app, which has no console.
+  Unexpected interface and worker errors are logged with their traceback and
+  reported once; **Settings → Local data → Open log folder** opens the logs.
+- Save settings atomically with a `config_version`, and keep an unreadable
+  settings file for recovery instead of overwriting it.
+- Verify every attached release download against its SHA-256 digest and support
+  draft-first publication; pin workflow actions to commit SHAs with Dependabot
+  updates and add a single aggregated **Verified** test check.
 
 ## 1.6.0-beta.1
 

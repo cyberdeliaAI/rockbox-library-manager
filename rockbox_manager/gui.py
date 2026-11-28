@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import queue
 import re
 import shutil
@@ -68,6 +69,7 @@ except Exception:
 
 
 from . import __version__ as APP_VERSION
+from . import app_log
 from .album_dialog import AlbumDialog
 from .info_dialog import InformationDialog
 from .online_info import OnlineInformation
@@ -136,21 +138,53 @@ def thumbnail_root() -> Path:
     return local_app_dir() / THUMB_DIRNAME
 
 
+GUI_CONFIG_VERSION = 1
+
+
+def migrate_gui_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade older settings in place; keep unknown keys and newer versions."""
+    version = data.get("config_version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        # Version 0 (before 1.6) used the same keys; the marker enables later migrations.
+        data["config_version"] = GUI_CONFIG_VERSION
+    return data
+
+
 def load_gui_config() -> dict[str, Any]:
     path = gui_config_path()
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        if not isinstance(data, dict):
+            raise ValueError("settings are not a JSON object")
+    except Exception as exc:
+        # Keep an unreadable file for recovery instead of overwriting it on the next save.
+        keep = path.with_name(f"{path.name}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}")
+        try:
+            os.replace(path, keep)
+            app_log.info(f"Unreadable settings were kept as {keep.name}: {exc}")
+        except OSError:
+            pass
         return {}
+    return migrate_gui_config(data)
 
 
 def save_gui_config(data: dict[str, Any]) -> None:
+    """Write settings atomically, so an interruption never leaves a truncated file."""
     path = gui_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    migrate_gui_config(data)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as fp:
+            fp.write(json.dumps(data, indent=2, ensure_ascii=False))
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def file_drop_to_path(data: str) -> Optional[Path]:
@@ -1008,6 +1042,15 @@ class ArtworkApp:
                    command=lambda: open_in_file_manager(local_app_dir())).pack(side="left", padx=(7, 0))
         ttk.Button(store, text="Rebuild database", style="Small.TButton",
                    command=self.rebuild_database).pack(anchor="w", pady=(7, 0))
+        self._field_label(store, "Application log")
+        tk.Label(store, text=str(app_log.log_directory(local_app_dir()) / app_log.LOG_FILENAME), bg=C["panel"],
+                 fg=C["muted"], font=self.F.tiny, anchor="w", justify="left", wraplength=390).pack(fill="x")
+        tk.Label(store, text="Private diagnostics for error reports; kept on this computer, credentials masked.",
+                 bg=C["panel"], fg=C["faint"], font=self.F.tiny, anchor="w", justify="left",
+                 wraplength=390).pack(fill="x")
+        self.open_log_btn = ttk.Button(store, text="Open log folder", style="Small.TButton",
+                                       command=self.open_log_folder)
+        self.open_log_btn.pack(anchor="w", pady=(7, 0))
 
         device_db = self._settings_card(left, "Rockbox database", "Update the iPod database after editing tags, with verified local backups.")
         ttk.Button(device_db, text="Rockbox database…", command=self.open_rockbox_database).pack(anchor="w")
@@ -3129,7 +3172,28 @@ class ArtworkApp:
         sys.stdout = LogTee(sys.stdout, lambda line: self.ui_queue.put(("log", line)))
 
     def log_app(self, text: str) -> None:
+        app_log.info(text)
         self.ui_queue.put(("log", f"» {time.strftime('%H:%M:%S')}  {text}"))
+
+    def report_callback_exception(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        """Tk callback failures: log the traceback privately and tell the user once."""
+        self.report_unexpected_error(app_log.exception("Unexpected error in the interface", exc_type, exc, tb))
+
+    def report_unexpected_error(self, summary: str) -> None:
+        self.log_app(f"Unexpected error: {summary}")
+        if getattr(self, "_unexpected_error_shown", False):
+            self.toast.show("Another unexpected error was written to the application log.", "warn", ms=6000)
+            return
+        self._unexpected_error_shown = True
+        if messagebox.askyesno(APP_NAME, f"An unexpected error occurred:\n{summary}\n\nDetails were written to the "
+                               "private application log on this computer. Nothing was uploaded.\n\nOpen the log folder?",
+                               parent=self.root):
+            self.open_log_folder()
+
+    def open_log_folder(self) -> None:
+        folder = app_log.log_directory(local_app_dir())
+        folder.mkdir(parents=True, exist_ok=True)
+        open_in_file_manager(folder)
 
     def _append_log(self, lines: list[str]) -> None:
         t = self.log_text
@@ -3344,9 +3408,34 @@ def main() -> int:
         except Exception:
             pass
         return 2
+    try:
+        log_path: Optional[Path] = app_log.setup(local_app_dir())
+    except OSError:
+        log_path = None  # Diagnostics are optional; the application still starts.
+    app_log.info(f"Starting {APP_NAME} {APP_VERSION} on {platform.platform()} with Python {platform.python_version()}")
+    holder: dict[str, ArtworkApp] = {}
+
+    def notify(summary: str) -> None:
+        # Called from any thread; only the Tk thread may show dialogs.
+        app = holder.get("app")
+        if app is not None:
+            app.ui_queue.put(("ui_callback", (app.report_unexpected_error, (summary,))))
+
+    app_log.install_hooks(notify)
     root = create_root()
-    ArtworkApp(root)
+    try:
+        app = ArtworkApp(root)
+    except Exception as exc:
+        summary = app_log.exception("Startup failed", type(exc), exc, exc.__traceback__)
+        where = f"\n\nDetails were written to:\n{log_path}" if log_path else ""
+        messagebox.showerror(APP_NAME, f"{APP_NAME} could not start.\n\n{summary}{where}")
+        root.destroy()
+        return 1
+    holder["app"] = app
+    root.report_callback_exception = app.report_callback_exception
     root.mainloop()
+    app_log.info("Closed")
+    app_log.shutdown()
     return 0
 
 
