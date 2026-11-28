@@ -38,6 +38,35 @@ def make_player(base):
 
 
 class PodBoxValidationTests(unittest.TestCase):
+    def test_inspect_unknown_layout_and_legacy_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device, _ = make_player(Path(tmp))
+            rb = device / ".rockbox"
+            (rb / pb.database.MASTER).write_bytes(b"presence only")
+            (rb / pb.JOURNAL).touch()
+            path = rb / "library/format.dat"
+            data = path.read_bytes()
+            path.write_bytes(data[:4] + b"\x06\0" + data[6:])
+            report = pb.inspect_player(device)
+            self.assertIn("Recover interrupted installation", report)
+            self.assertIn("Rockbox database master: Present", report)
+            self.assertIn("layout: 6", report)
+            self.assertIn("requires layout 5", report)
+            path.unlink()
+            self.assertIn("No initialized PodBox layout", pb.inspect_player(device))
+
+    def test_inspect_sound_index_header_and_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            device, _ = make_player(Path(tmp))
+            path = device / ".rockbox/library/sound.dat"
+            header = struct.pack("<IHHII", 0x534E4431, 3, 64, 2, 0)
+            path.write_bytes(header + bytes(128))
+            self.assertIn("PodBox sound index: v3, 2 records", pb.inspect_player(device))
+            path.write_bytes(header)
+            self.assertIn("Unsupported sound index", pb.inspect_player(device))
+            path.write_bytes(b"short")
+            self.assertIn("Truncated sound index", pb.inspect_player(device))
+
     def test_missing_master_is_not_mistaken_for_an_empty_new_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             library = Path(tmp) / "library"

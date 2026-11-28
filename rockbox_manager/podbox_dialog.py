@@ -53,6 +53,8 @@ class PodBoxDialog:
         self.entry.pack(side="left", fill="x", expand=True)
         self.choose_btn = ttk.Button(row, text="Choose player root…", command=self.choose)
         self.choose_btn.pack(side="right", padx=(8, 0))
+        self.inspect_btn = ttk.Button(row, text="Inspect player", command=self.inspect)
+        self.inspect_btn.pack(side="right", padx=(8, 0))
         self.operation = tk.StringVar(value="update")
         operations = tk.Frame(body, bg=C["panel"])
         operations.pack(fill="x", pady=8)
@@ -82,8 +84,8 @@ class PodBoxDialog:
         self.text.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.text.pack(fill="both", expand=True)
-        self.device_var.trace_add("write", lambda *_: self.invalidate())
-        self.operation.trace_add("write", lambda *_: self.invalidate())
+        self.device_var.trace_add("write", self.selection_changed)
+        self.operation.trace_add("write", self.selection_changed)
         body.bind("<Configure>", lambda event: [label.configure(wraplength=max(1, event.width - 36))
                                                for label in (description, self.status)])
         self.win.update_idletasks()
@@ -97,6 +99,11 @@ class PodBoxDialog:
             self.plan.discard()
         self.plan = None
         self.apply_btn.state(["disabled"])
+
+    def selection_changed(self, *_):
+        self.invalidate()
+        self.show_text("")
+        self.status.configure(text="Inspect the player or prepare a local preview for the selected operation.")
 
     def alive(self):
         return bool(self.win.winfo_exists())
@@ -130,13 +137,13 @@ class PodBoxDialog:
         if self.running:
             self.status.configure(text=text)
 
-    def run(self, kind, work, *, cancellable=False):
+    def run(self, kind, work, *, cancellable=False, on_finish=None):
         if self.running or not self.app.operation_lock.acquire(blocking=False):
             self.status.configure(text="Another operation is running. Try again when it finishes.")
             return
         self.running = True
         self.cancel.clear()
-        for widget in (self.entry, self.choose_btn, self.preview_btn, self.restore_btn, self.recover_btn,
+        for widget in (self.entry, self.choose_btn, self.inspect_btn, self.preview_btn, self.restore_btn, self.recover_btn,
                        self.apply_btn, self.close_btn, *self.radios):
             widget.state(["disabled"])
         self.cancel_btn.state(["!disabled"] if cancellable else ["disabled"])
@@ -148,18 +155,20 @@ class PodBoxDialog:
                 result = work()
             except Exception as exc:
                 result = exc
-            self.app.ui_queue.put(("ui_callback", (self.finish, (kind, result))))
+            self.app.ui_queue.put(("ui_callback", (self.finish, (kind, result, on_finish))))
         threading.Thread(target=worker, name="podbox-tools", daemon=True).start()
 
-    def finish(self, kind, result):
+    def finish(self, kind, result, on_finish=None):
         self.running = False
         self.app.operation_lock.release()
         self.app._end_busy("Ready")
-        for widget in (self.entry, self.choose_btn, self.preview_btn, self.restore_btn, self.recover_btn,
+        for widget in (self.entry, self.choose_btn, self.inspect_btn, self.preview_btn, self.restore_btn, self.recover_btn,
                        self.close_btn, *self.radios):
             widget.state(["!disabled"])
         self.cancel_btn.state(["disabled"])
-        if isinstance(result, Exception):
+        if on_finish is not None:
+            on_finish(result)
+        elif isinstance(result, Exception):
             self.status.configure(text="Operation stopped. See details below.")
             self.show_text(str(result))
             self.app.log_app(f"Rockbox tools: {result}")
@@ -179,11 +188,40 @@ class PodBoxDialog:
             self.show_text(str(result))
             self.app.log_app(f"Rockbox tools: {kind} completed; {result}")
 
+    def selected_device(self):
+        path = Path(self.device_var.get())
+        if not path.is_absolute():
+            self.status.configure(text="Choose the player root containing .rockbox first.")
+            return None
+        return path
+
+    def inspect(self):
+        device = self.selected_device()
+        if device is None or self.running:
+            return
+        prior_status = self.status.cget("text")
+        can_apply = self.apply_btn.instate(["!disabled"])
+
+        def show_inspection(result):
+            if self.plan is not None:
+                self.status.configure(text=prior_status)
+                if can_apply:
+                    self.apply_btn.state(["!disabled"])
+                show = messagebox.showerror if isinstance(result, Exception) else messagebox.showinfo
+                show("Player inspection", str(result), parent=self.win)
+            else:
+                self.status.configure(text="Player inspection stopped." if isinstance(result, Exception)
+                                      else "Player inspection complete.")
+                self.show_text(str(result))
+
+        self.run("Inspecting player", lambda: tools.inspect_player(device), on_finish=show_inspection)
+
     def preview(self):
-        if self.running:
+        device = self.selected_device()
+        if self.running or device is None:
             return
         self.invalidate()
-        device, operation = Path(self.device_var.get()), self.operation.get()
+        operation = self.operation.get()
         self.run("Preparing Rockbox tools preview", lambda: tools.preview(device, operation, self.local_dir / "podbox-previews",
                  cancel=self.cancel, progress=self.progress), cancellable=True)
 
@@ -201,18 +239,22 @@ class PodBoxDialog:
         self.run("Checking inputs, backing up and installing prepared files", lambda: tools.apply(plan, self.backups))
 
     def recover(self):
-        device = Path(self.device_var.get())
+        device = self.selected_device()
+        if device is None:
+            return
         if messagebox.askyesno("Recover Rockbox tools installation", f"Recover the interrupted library installation on {device}?\n"
                               "The verified local backup is checked first. Music is not changed.", parent=self.win):
             self.invalidate()
             self.run("Recovering Rockbox tools installation", lambda: tools.recover(device))
 
     def restore(self):
+        device = self.selected_device()
+        if device is None:
+            return
         path = filedialog.askopenfilename(parent=self.win, title="Choose a PodBox backup manifest",
                       initialdir=str(self.backups), filetypes=[("PodBox backup manifest", "manifest.json")])
         if not path:
             return
-        device = Path(self.device_var.get())
         if messagebox.askyesno("Restore PodBox library", f"Restore {Path(path).parent} to {device}?\n\n"
                 "Play history, ratings, artwork cache and sound analysis return to the backup state. "
                 "Music tags and folder moves are not restored. A local backup of the current library is made first.", parent=self.win):

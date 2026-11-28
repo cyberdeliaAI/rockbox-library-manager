@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from . import rockbox_database as database
 REVISION = "f0850c4647e7c1cfde11ffc89ab40b55f8aa5635"
 JOURNAL = "rockbox-library-manager-podbox-transaction.json"
 OPERATIONS = {"update": "database_pb", "rebuild": "database_pb", "artwork": "artcache_pb", "soundscan": "soundscan"}
+PODBOX_TARGETS = {"ipodvideo": "iPod Video", "ipod6g": "iPod Classic"}
 MAX_BYTES = 16 * 1024**3
 MAX_FILES = 500_000
 _TRANSACTION = re.compile(r"\.rlm-library-(?:stage|previous)-[0-9a-f]{32}")
@@ -117,12 +119,22 @@ def manifest(folder: Path) -> dict:
     return result
 
 
-def validate_format(library):
-    data = (library / "format.dat").read_bytes()
+def _layout_version(library):
+    path = library / "format.dat"
+    if library.is_symlink() or path.is_symlink() or not path.is_file():
+        raise PodBoxError("A regular PodBox library/format.dat is required.")
+    with path.open("rb") as file:
+        data = file.read(29)
     if len(data) != 28:
         raise PodBoxError("Unrecognized PodBox layout record. Boot the supported firmware on the player first.")
     magic, version, size, count, _, _, _, crc = struct.unpack("<IHHIiiiI", data)
-    if (magic, version, size, count, crc) != (0x544F594C, 5, 1, 0, 0xFFFFFFFF):
+    if (magic, size, count, crc) != (0x544F594C, 1, 0, 0xFFFFFFFF):
+        raise PodBoxError("Unrecognized PodBox layout record.")
+    return version
+
+
+def validate_format(library):
+    if _layout_version(library) != 5:
         raise PodBoxError("Only initialized PodBox library layout 5 is supported. Nothing was written.")
 
 
@@ -156,13 +168,90 @@ def _configuration(device):
     return result
 
 
-def _profile(device):
+def _player_info(device):
     info = device / ".rockbox/rockbox-info.txt"
-    if info.is_symlink() or not info.is_file() or info.stat().st_size > 64 * 1024:
+    if info.is_symlink() or not info.is_file():
         raise PodBoxError("The player needs a regular rockbox-info.txt identifying its target.")
-    target = re.search(r"^Target:\s*(\S+)\s*$", info.read_text(errors="replace"), re.M)
-    if not target or target[1] not in ("ipodvideo", "ipod6g"):
+    with info.open("rb") as file:
+        data = file.read(64 * 1024 + 1)
+    if len(data) > 64 * 1024:
+        raise PodBoxError("rockbox-info.txt exceeds 64 KiB.")
+    fields = {}
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key in ("Target", "Version"):
+            fields.setdefault(key, value.strip())
+    return fields
+
+
+def _profile(device):
+    if _player_info(device).get("Target") not in PODBOX_TARGETS:
         raise PodBoxError("These PodBox engines support iPod Video and Classic only; other targets are unchanged.")
+
+
+def _entry_status(base, relative, *, directory=False):
+    """Check fixed path components without following directory or file symlinks."""
+    destination = base / relative
+    path = base
+    for part in Path(relative).parts:
+        path = path / part
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return "Absent"
+        expected_type = stat.S_ISDIR if path != destination or directory else stat.S_ISREG
+        if not expected_type(mode):
+            return "Unexpected file type"
+    return "Present"
+
+
+def inspect_player(device: Path) -> str:
+    """Inspect fixed player paths without walking the music or starting a native engine."""
+    rb = device / ".rockbox"
+    if rb.is_symlink() or not rb.is_dir():
+        raise PodBoxError("Choose the player root containing the .rockbox directory.")
+    lines = [f"Player root: {device}"]
+    if os.path.lexists(rb / JOURNAL):
+        lines.append("An interrupted installation needs recovery. Choose Recover interrupted installation.")
+    try:
+        info = _player_info(device)
+    except PodBoxError as exc:
+        info = {}
+        lines.append(str(exc))
+    target = info.get("Target", "")
+    lines.extend((f"Target: {PODBOX_TARGETS.get(target, target[:100]) or 'Unknown'}",
+                  f"Firmware version: {info.get('Version', '')[:160] or 'Unknown'}"))
+    library = rb / "library"
+    if _entry_status(rb, "library/format.dat") == "Absent":
+        lines.append("No initialized PodBox layout found. PodBox preparation requires layout 5.")
+    else:
+        try:
+            version = _layout_version(library)
+        except PodBoxError as exc:
+            lines.append(str(exc))
+        else:
+            lines.append(f"PodBox library layout: {version}")
+            if version != 5 or target not in PODBOX_TARGETS:
+                lines.append("PodBox preparation requires layout 5 on iPod Video or Classic.")
+            else:
+                lines.append("Target and layout match the preparation tools. Preview checks the selected operation.")
+    for label, relative, directory in (
+            ("Rockbox database master", database.MASTER, False),
+            ("PodBox database master", f"library/database/{database.MASTER}", False),
+            ("PodBox artwork cache directory", "library/cache/art", True),
+            ("PodBox sound index", "library/sound.dat", False)):
+        state = _entry_status(rb, relative, directory=directory)
+        if relative == "library/sound.dat" and state == "Present":
+            with (rb / relative).open("rb") as sound:
+                header = sound.read(16)
+                length = os.fstat(sound.fileno()).st_size
+            try:
+                records = _sound_record_count(header, length)
+                state = f"v3, {records} records"
+            except PodBoxError as exc:
+                state = str(exc)
+        lines.append(f"{label}: {state}")
+    return "\n".join(lines)
 
 
 def _inventory(device, cancel):
@@ -266,6 +355,15 @@ def _execute(engine, device, overlay, work, offset, cancel, progress):
     return text
 
 
+def _sound_record_count(header, length):
+    if len(header) < 16:
+        raise PodBoxError("Truncated sound index.")
+    magic, version, stride, count, reserved = struct.unpack_from("<IHHII", header)
+    if (magic, version, stride, reserved) != (0x534E4431, 3, 64, 0) or length != 16 + count * 64:
+        raise PodBoxError("Unsupported sound index format or length.")
+    return count
+
+
 def _validate_outputs(library, operation, before, after):
     validate_format(library)
     changes = [name for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
@@ -303,11 +401,7 @@ def _validate_outputs(library, operation, before, after):
                 return changes
             raise PodBoxError("The engine did not produce a finished sound index.")
         data = path.read_bytes()
-        if len(data) < 16:
-            raise PodBoxError("Truncated sound index.")
-        magic, version, stride, count, reserved = struct.unpack_from("<IHHII", data)
-        if (magic, version, stride, reserved) != (0x534E4431, 3, 64, 0) or len(data) != 16 + count * 64:
-            raise PodBoxError("Unsupported sound index output.")
+        count = _sound_record_count(data, len(data))
         keys = [struct.unpack_from("<Q", data, 16 + i * 64)[0] for i in range(count)]
         if keys != sorted(set(keys)):
             raise PodBoxError("Sound index has duplicate or unsorted paths.")

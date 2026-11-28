@@ -51,7 +51,11 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   text locally; it never changes music, artwork or tags.
 - Check for newer stable versions through **Settings → Application updates**.
   Automatic startup checks are optional and off by default; **Check now** works
-  independently. Downloads open in your browser.
+  independently. **Update available ↗** in the sidebar opens the release page.
+- Open **Player tools** in the sidebar for PodBox preparation, Rockbox database
+  updates, media preparation, EQ presets, listening history and audio integrity.
+  Choose **PodBox preparation… → Inspect player** to see the firmware target,
+  library layout, presence of database and artwork-cache files, and sound-index record count.
 - Use **Settings → Rockbox preparation tools…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete

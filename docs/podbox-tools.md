@@ -1,7 +1,16 @@
 # Rockbox preparation tools
 
-Available in **Settings → Rockbox preparation tools…**. The existing **Rockbox
-database…** tag updater is unchanged and remains a separate operation.
+Open **Player tools → PodBox preparation…** or **Settings → Rockbox preparation
+tools…**. For an existing Rockbox database in `.rockbox`, **Player tools →
+Rockbox database…** opens the tag updater.
+
+Choose the player root and select **Inspect player** for a read-only overview.
+It shows the target and version from `rockbox-info.txt`, the PodBox layout,
+the presence of each database master and the artwork cache directory, and any
+interrupted PodBox installation. For a v3 sound index it reads the header and
+checks the file length to report the record count. The inspection reads fixed
+paths and can run without native engines. **Prepare local preview** runs the
+full checks for the selected operation.
 
 ## Supported player data
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add **Player tools** to the sidebar with access to PodBox preparation, Rockbox
+  database updates, media preparation, EQ, listening history and integrity checks.
+- Add read-only player inspection for firmware, PodBox layout, database masters,
+  artwork-cache location, sound-index record count and interrupted installations.
+- Show a sidebar link to the release page when a newer stable version is available.
+
 ## 1.6.0-beta.1
 
 - Add separate local listening history, reviewed `.scrobbler.log` import, literal

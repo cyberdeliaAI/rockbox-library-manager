@@ -445,13 +445,15 @@ class ArtworkApp:
 
         self.library_view = tk.Frame(content, bg=C["bg"])
         self.health_view = tk.Frame(content, bg=C["bg"])
+        self.player_view = tk.Frame(content, bg=C["bg"])
         self.settings_view = tk.Frame(content, bg=C["bg"])
         self.activity_view = tk.Frame(content, bg=C["bg"])
-        for view in (self.library_view, self.health_view, self.settings_view, self.activity_view):
+        for view in (self.library_view, self.health_view, self.player_view, self.settings_view, self.activity_view):
             view.grid(row=0, column=0, sticky="nsew")
 
         self._build_library_view(self.library_view)
         self._build_health_view(self.health_view)
+        self._build_player_view(self.player_view)
         self._build_settings_view(self.settings_view)
         self._build_activity_view(self.activity_view)
         self._build_statusbar(main)
@@ -500,10 +502,14 @@ class ArtworkApp:
         self.nav_health.pack(fill="x")
 
         self._section_label(bar, "Tools", C["sidebar"], pady=(16, 4), padx=15)
+        self.nav_player = NavItem(bar, self.F, "Player tools", lambda: self.set_view("player"), count=False)
+        self.nav_player.pack(fill="x")
         self.nav_activity = NavItem(bar, self.F, "Activity log", lambda: self.set_view("activity"), count=False)
         self.nav_activity.pack(fill="x")
         self.nav_settings = NavItem(bar, self.F, "Settings", lambda: self.set_view("settings"), count=False)
         self.nav_settings.pack(fill="x")
+        self.update_notice = ttk.Button(bar, text="Update available ↗", style="Small.TButton",
+                                        command=self.open_update_release)
 
         # Device information is a quiet footer, not another floating card.
         device = tk.Frame(bar, bg=C["sidebar"], padx=15, pady=14)
@@ -793,6 +799,41 @@ class ArtworkApp:
                      justify="left", wraplength=420).pack(fill="x", pady=(2, 12))
         return card
 
+    def _build_player_view(self, parent: tk.Frame) -> None:
+        scroll = ScrollFrame(parent, C["bg"], self._register_scrollable)
+        scroll.pack(fill="both", expand=True)
+        body = tk.Frame(scroll.inner, bg=C["bg"], padx=24, pady=18)
+        body.pack(fill="x")
+        tk.Label(body, text="Player tools", bg=C["bg"], fg=C["text"], font=self.F.h1).pack(anchor="w", pady=(0, 14))
+        sections = {
+            "Player library": [
+                ("PodBox preparation…", self.open_podbox_tools,
+                 "Inspect a player, prepare its database, artwork cache or sound index, and restore backups."),
+                ("Rockbox database…", self.open_rockbox_database,
+                 "Apply reviewed tag changes to tracks already indexed in a Rockbox database."),
+            ],
+            "Music and listening": [
+                ("Prepare media…", self.open_media_tools, "Convert high-resolution FLAC and resize or replace covers."),
+                ("EQ Refit…", self.open_eq_refit, "Compare equalizer curves and export a new preset."),
+                ("Listening history…", self.open_listening_history, "Import a listening log and review listening statistics."),
+                ("Audio integrity…", self.open_audio_integrity, "Check audio files with a full FFmpeg decode."),
+            ],
+        }
+        self.player_buttons = []
+        # One button width for every card keeps the descriptions aligned across cards.
+        button_width = max(len(label) for actions in sections.values() for label, _, _ in actions)
+        for title, actions in sections.items():
+            card = self._settings_card(body, title, "")
+            rows = tk.Frame(card, bg=C["panel"])
+            rows.pack(fill="x", pady=(8, 0))
+            rows.columnconfigure(1, weight=1)
+            for i, (label, command, description) in enumerate(actions):
+                button = ttk.Button(rows, text=label, command=command, width=button_width)
+                button.grid(row=i, column=0, sticky="ew", pady=3)
+                self.player_buttons.append(button)
+                tk.Label(rows, text=description, bg=C["panel"], fg=C["muted"], font=self.F.small,
+                         anchor="w", justify="left", wraplength=470).grid(row=i, column=1, sticky="w", padx=(16, 0))
+
     def open_rockbox_database(self) -> None:
         root = self._valid_music_root(silent=False)
         if root is None:
@@ -807,14 +848,19 @@ class ArtworkApp:
             messagebox.showerror(APP_NAME, str(exc))
 
     def open_podbox_tools(self) -> None:
+        previous = getattr(self, "_podbox_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
         if self.operation_lock.locked():
+            self.toast.show("Wait for the current operation to finish before opening Rockbox tools.", "warn")
             return
         from .podbox_dialog import PodBoxDialog
         from .rockbox_database import discover_device, DatabaseError
         music = self._valid_music_root(silent=True)
         try:
             device = discover_device(music) if music else None
-        except DatabaseError:
+        except (DatabaseError, OSError):
             device = None
         self._podbox_dialog = PodBoxDialog(self, device, local_app_dir(), open_in_file_manager)
 
@@ -977,7 +1023,7 @@ class ArtworkApp:
         ttk.Button(integrity, text="Check audio integrity…", command=self.open_audio_integrity).pack(anchor="w")
 
         update_card = self._settings_card(right, "Application updates",
-            "Check GitHub for a newer stable version. No music, source keys or credentials are sent; downloads are opened in your browser.")
+            "Check GitHub for a newer stable version. Open its release page in your browser to review changes and downloads.")
         ttk.Checkbutton(update_card, text="Check automatically (at most once a day)",
                         variable=self.auto_updates_var, command=self._toggle_auto_updates).pack(anchor="w")
         self.update_status = tk.Label(update_card, text=f"Installed: {APP_VERSION}", bg=C["panel"],
@@ -1555,10 +1601,11 @@ class ArtworkApp:
     def set_view(self, view: str) -> None:
         self.view = view
         {"library": self.library_view, "health": self.health_view, "settings": self.settings_view,
-         "activity": self.activity_view}[view].tkraise()
+         "activity": self.activity_view, "player": self.player_view}[view].tkraise()
         for key, nav in self.nav_status.items():
             nav.set_active(view == "library" and key == self.status_filter)
         self.nav_health.set_active(view == "health")
+        self.nav_player.set_active(view == "player")
         self.nav_activity.set_active(view == "activity")
         self.nav_settings.set_active(view == "settings")
         if view == "health":
@@ -2227,9 +2274,12 @@ class ArtworkApp:
                        "No newer stable version found." if result.get("latest") else "Not checked yet.")
         self.update_status.configure(text=f"Installed: {APP_VERSION} · {message}",
                                      fg=C["warn"] if result.get("error") else C["accent"] if result.get("available") else C["muted"])
-        self.update_open_btn.configure(text="Download update ↗" if result.get("available") else "View releases ↗")
+        self.update_open_btn.configure(text="View release ↗" if result.get("available") else "View releases ↗")
         if result.get("available"):
+            self.update_notice.pack(after=self.nav_settings, fill="x", padx=12, pady=(2, 0))
             self.toast.show(f"Rockbox Library Manager {result['latest']} is available. See Settings > Application updates.", "ok", ms=8000)
+        else:
+            self.update_notice.pack_forget()
 
     def open_update_release(self) -> None:
         from .updates import RELEASE_PAGE
@@ -3057,7 +3107,7 @@ class ArtworkApp:
         self.progress.grid(row=0, column=2)
         self.cancel_btn.state(["!disabled"])
         self.cancel_btn.grid(row=0, column=3, padx=(10, 0))
-        for btn in (self.scan_btn, self.fetch_btn, self.autofetch_btn):
+        for btn in (self.scan_btn, self.fetch_btn, self.autofetch_btn, *self.player_buttons):
             btn.state(["disabled"])
 
     def _set_progress(self, i: int, total: int, text: str) -> None:
@@ -3070,7 +3120,7 @@ class ArtworkApp:
         self._busy_kind = ""
         for w in (self.progress, self.progress_label, self.cancel_btn):
             w.grid_remove()
-        for btn in (self.scan_btn, self.fetch_btn, self.autofetch_btn):
+        for btn in (self.scan_btn, self.fetch_btn, self.autofetch_btn, *self.player_buttons):
             btn.state(["!disabled"])
         self.status_var.set(text)
 

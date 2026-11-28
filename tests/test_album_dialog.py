@@ -118,6 +118,7 @@ class AlbumDialogTests(unittest.TestCase):
 
     def test_manual_updates_are_asynchronous_and_open_only_fixed_repository_links(self):
         self.assertFalse(self.app.auto_updates_var.get())
+        self.assertFalse(self.app.update_notice.winfo_manager())
         self.request.assert_not_called()
         result = {"current": "1.3.0", "latest": "9.0.0", "available": True,
                   "url": "https://evil.example/", "error": ""}
@@ -127,11 +128,16 @@ class AlbumDialogTests(unittest.TestCase):
             self.wait(lambda: not self.app._update_running)
             check.assert_called_once_with(enabled=False, manual=True)
         self.assertIn("9.0.0", self.app.update_status.cget("text"))
+        self.assertTrue(self.app.update_notice.winfo_ismapped())
         with patch.object(gui.webbrowser, "open") as browser:
+            self.app.update_notice.invoke()
+            browser.assert_called_once_with(RELEASE_PAGE + "9.0.0")
+            browser.reset_mock()
             self.app.update_open_btn.invoke()
             browser.assert_called_once_with(RELEASE_PAGE + "9.0.0")
             browser.reset_mock()
-            self.app._update_result = {"latest": "1.2.2", "available": False}
+            self.app._show_update_result({"latest": "1.2.2", "available": False})
+            self.assertFalse(self.app.update_notice.winfo_manager())
             self.app.update_open_btn.invoke()
             browser.assert_called_once_with("https://github.com/cyberdeliaAI/rockbox-library-manager/releases")
         self.app.auto_updates_var.set(True)
