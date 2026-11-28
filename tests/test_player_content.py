@@ -259,6 +259,14 @@ class GameCatalogTests(unittest.TestCase):
                 pc.download_game(tag, {**games[0], "name": "other.pbg"}, Path(folder), session_factory=lambda: bad)
             self.assertEqual([p.name for p in Path(folder).iterdir()], ["cave.pbg"])
 
+    def test_catalogue_network_and_format_errors_are_friendly(self):
+        class Failing(Session):
+            def get(self, url, **kwargs):
+                raise pc.requests.ConnectTimeout("api.github.com timed out")
+        for session in (Failing(), Session(Reply(body=b"not json")), Session(Reply(404))):
+            with self.subTest(session=session), self.assertRaisesRegex(pc.ContentError, "catalogue"):
+                pc.game_catalog(session_factory=lambda: session)
+
 
 if __name__ == "__main__":
     unittest.main()

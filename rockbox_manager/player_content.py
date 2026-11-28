@@ -714,6 +714,13 @@ def backup_game_saves(device: Path, cart_ids: list[str], backup_root: Path) -> t
 # ----------------------------------------------------------------------------------------------
 def game_catalog(session_factory=requests.Session) -> tuple[str, list[dict]]:
     """Latest podbox-games release: .pbg assets with sizes and SHA-256 digests; no credentials."""
+    try:
+        return _game_catalog(session_factory)
+    except (requests.RequestException, ValueError) as exc:
+        raise ContentError("The game catalogue is unavailable. Check the connection and try again later.") from exc
+
+
+def _game_catalog(session_factory) -> tuple[str, list[dict]]:
     with session_factory() as session:
         session.trust_env = False
         with session.get(GAMES_RELEASE_API, timeout=(3.05, 10), stream=True, allow_redirects=False,
