@@ -32,6 +32,7 @@ import os
 import platform
 import queue
 import re
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -1066,7 +1067,8 @@ class ArtworkApp:
         ttk.Button(integrity, text="Check audio integrity…", command=self.open_audio_integrity).pack(anchor="w")
 
         update_card = self._settings_card(right, "Application updates",
-            "Check GitHub for a newer stable version. Open its release page in your browser to review changes and downloads.")
+            "Check GitHub for a newer stable version, read its release notes and get a download verified "
+            "against GitHub's published SHA-256 digest. Installing is always a separate, explicit step.")
         ttk.Checkbutton(update_card, text="Check automatically (at most once a day)",
                         variable=self.auto_updates_var, command=self._toggle_auto_updates).pack(anchor="w")
         self.update_status = tk.Label(update_card, text=f"Installed: {APP_VERSION}", bg=C["panel"],
@@ -1078,6 +1080,12 @@ class ArtworkApp:
         self.update_check_btn.pack(side="left")
         self.update_open_btn = ttk.Button(update_row, text="View releases ↗", command=self.open_update_release)
         self.update_open_btn.pack(side="left", padx=(7, 0))
+        self.update_notes_btn = ttk.Button(update_row, text="Release notes…", command=self.show_release_notes)
+        self.update_notes_btn.pack(side="left", padx=(7, 0))
+        self.update_notes_btn.state(["disabled"])
+        self.update_install_btn = ttk.Button(update_card, text="Download update…", style="Accent.TButton",
+                                             command=self.start_update_install)
+        self._update_install_running = False
 
         src = self._settings_card(right, "Online sources",
                                   "MusicBrainz, Cover Art Archive, Deezer, Apple Music and TheAudioDB work "
@@ -2315,14 +2323,140 @@ class ArtworkApp:
         if not message:
             message = (f"Version {result['latest']} is available." if result.get("available") else
                        "No newer stable version found." if result.get("latest") else "Not checked yet.")
+        checked = result.get("checked_at")
+        if isinstance(checked, (int, float)) and not result.get("error"):
+            message += f" Checked {humanize_age(int(checked))}."
         self.update_status.configure(text=f"Installed: {APP_VERSION} · {message}",
                                      fg=C["warn"] if result.get("error") else C["accent"] if result.get("available") else C["muted"])
         self.update_open_btn.configure(text="View release ↗" if result.get("available") else "View releases ↗")
+        self.update_notes_btn.state(["!disabled"] if result.get("notes") else ["disabled"])
+        from .self_update import install_route
+        route = install_route()
+        if result.get("available") and result.get("asset") and route != "source" and not self._update_install_running:
+            self.update_install_btn.configure(text={"macos-app": "Download and install…",
+                                                    "homebrew": "Update with Homebrew…"}.get(route, "Download update…"))
+            self.update_install_btn.pack(anchor="w", pady=(8, 0))
+        elif not self._update_install_running:
+            self.update_install_btn.pack_forget()
         if result.get("available"):
             self.update_notice.pack(after=self.nav_settings, fill="x", padx=12, pady=(2, 0))
             self.toast.show(f"Rockbox Library Manager {result['latest']} is available. See Settings > Application updates.", "ok", ms=8000)
         else:
             self.update_notice.pack_forget()
+
+    def show_release_notes(self) -> None:
+        result = self._update_result or {}
+        notes = str(result.get("notes") or "").strip()
+        if not notes:
+            return
+        win = tk.Toplevel(self.root)
+        win.title(f"Release notes · {APP_NAME} {result.get('latest') or ''}".strip())
+        win.configure(bg=C["panel"])
+        win.transient(self.root)
+        win.geometry("640x520")
+        published = str(result.get("published_at") or "")[:10]
+        tk.Label(win, text=f"{result.get('name') or APP_NAME}" + (f" · {published}" if published else ""),
+                 bg=C["panel"], fg=C["text"], font=self.F.title, anchor="w").pack(fill="x", padx=16, pady=(14, 6))
+        box = tk.Frame(win, bg=C["panel"])
+        box.pack(fill="both", expand=True, padx=16)
+        # Plain text only: nothing in the notes is rendered, executed or turned into a link.
+        text = tk.Text(box, bg=C["input"], fg=C["text"], font=self.F.small, wrap="word", relief="flat", padx=10, pady=8)
+        scroll = ttk.Scrollbar(box, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", notes)
+        text.configure(state="disabled")
+        ttk.Button(win, text="Close", command=win.destroy).pack(anchor="e", padx=16, pady=12)
+        self._release_notes_window = win
+
+    def start_update_install(self) -> None:
+        from . import self_update
+        result = self._update_result or {}
+        asset, version = result.get("asset"), result.get("latest")
+        if self._update_install_running or not result.get("available") or not asset or not version:
+            return
+        route = self_update.install_route()
+        size = format_bytes(int(asset["size"]))
+        prompts = {
+            "macos-app": f"Download {APP_NAME} {version} ({size}), verify its SHA-256 digest, Developer ID signature "
+                         "and Gatekeeper approval, then offer to replace this copy and restart?",
+            "homebrew": f"Run `brew upgrade --cask rockbox-library-manager` to install {version}? Homebrew "
+                        "downloads and verifies the update itself.",
+            "manual": f"Download {APP_NAME} {version} ({size}) to your Downloads folder and verify its SHA-256 "
+                      "digest? Extract it and replace this application folder yourself; settings are kept.",
+        }
+        if route not in prompts or not messagebox.askyesno(APP_NAME, prompts[route], parent=self.root):
+            return
+        self._update_install_running = True
+        self.update_install_btn.state(["disabled"])
+        self.update_check_btn.state(["disabled"])
+        cancel = threading.Event()
+        last = [-1]
+
+        def progress(received: int, total: int) -> None:
+            percent = received * 100 // max(1, total)
+            if percent != last[0]:
+                last[0] = percent
+                text = f"Downloading {version}: {format_bytes(received)} of {format_bytes(total)}…"
+                self.ui_queue.put(("ui_callback", (lambda: self.update_status.configure(text=text, fg=C["muted"]), ())))
+
+        def work() -> None:
+            try:
+                updates_dir = local_app_dir() / "updates"
+                if route == "homebrew":
+                    self_update.homebrew_upgrade(version)
+                    outcome: Any = ("restart", self_update.running_app_bundle())
+                elif route == "macos-app":
+                    archive = self_update.download(version, asset, updates_dir, progress=progress, cancel=cancel)
+                    current = self_update.running_app_bundle()
+                    staged = self_update.stage_macos(archive, updates_dir / f"stage-{version}", version, current)
+                    archive.unlink()
+                    outcome = ("swap", (current, staged))
+                else:
+                    outcome = ("saved", self_update.download(version, asset, self_update.downloads_folder(),
+                                                             progress=progress, cancel=cancel))
+            except Exception as exc:
+                if not isinstance(exc, self_update.UpdateError):
+                    app_log.exception("Update installation failed", type(exc), exc, exc.__traceback__)
+                outcome = ("error", str(exc) or type(exc).__name__)
+            self.ui_queue.put(("ui_callback", (self._finish_update_install, (version, outcome))))
+
+        threading.Thread(target=work, name="update-install", daemon=True).start()
+
+    def _finish_update_install(self, version: str, outcome: tuple[str, Any]) -> None:
+        from . import self_update
+        self._update_install_running = False
+        self.update_install_btn.state(["!disabled"])
+        self.update_check_btn.state(["!disabled"])
+        kind, value = outcome
+        if kind == "error":
+            self.update_status.configure(text=f"Installed: {APP_VERSION} · Update not installed: {value}", fg=C["warn"])
+            self.log_app(f"Update {version} not installed: {value}")
+            return
+        if kind == "saved":
+            self.update_status.configure(text=f"Verified download saved: {value}", fg=C["accent"])
+            self.log_app(f"Verified update download saved: {value}")
+            open_in_file_manager(Path(value).parent)
+            return
+        self.update_status.configure(text=f"{APP_NAME} {version} is verified and ready to install.", fg=C["accent"])
+        self.log_app(f"Update {version} verified and ready")
+        if self._busy_kind or self.operation_lock.locked():
+            messagebox.showinfo(APP_NAME, "The update is ready. Finish the current operation, then choose the "
+                                "update button again to install and restart.", parent=self.root)
+            return
+        if not messagebox.askyesno(APP_NAME, f"Install {APP_NAME} {version} and restart now?", parent=self.root):
+            return
+        updates_dir = local_app_dir() / "updates"
+        if kind == "swap":
+            current, staged = value
+            script = self_update.swap_script(current, staged, os.getpid())
+        else:
+            app = value or Path("/Applications") / self_update.APP_BUNDLE
+            script = f"#!/bin/sh\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 0.5; done\nopen {shlex.quote(str(app))}\n"
+        self_update.launch_after_exit(script, updates_dir)
+        app_log.info(f"Restarting to install {version}")
+        self.on_close()
 
     def open_update_release(self) -> None:
         from .updates import RELEASE_PAGE

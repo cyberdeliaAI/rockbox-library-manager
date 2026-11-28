@@ -52,6 +52,9 @@ Screenshots from version 1.1.0-beta.1 on Windows.
 - Check for newer stable versions through **Settings → Application updates**.
   Automatic startup checks are optional and off by default; **Check now** works
   independently. **Update available ↗** in the sidebar opens the release page.
+  **Release notes…** shows what changed. Signed Mac apps install a verified
+  update and restart, Homebrew copies use `brew upgrade`, and Windows/Linux get
+  a SHA-256-verified download; installing is always a separate, confirmed step.
 - Open **Player tools** in the sidebar for PodBox preparation, Rockbox database
   updates, media preparation, EQ presets, listening history and audio integrity.
   Choose **PodBox preparation… → Inspect player** to see the firmware target,

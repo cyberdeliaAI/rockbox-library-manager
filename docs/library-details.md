@@ -53,10 +53,26 @@ account session is sent; only the public release request is made. Errors leave
 library tools available and preserve the last successfully checked version.
 The release link is constructed for this repository, not accepted from an API
 response. When a newer stable version is available, **Update available ↗** in
-the sidebar and **View release ↗** in Settings open its release page. Choose the package for
-your system and follow the [standalone guide](native-builds.md). The application
-does not replace itself or install software automatically. Existing settings
-and backups keep their established locations.
+the sidebar and **View release ↗** in Settings open its release page.
+**Release notes…** shows the release's notes as plain text (bounded; nothing is
+rendered or turned into a link) with the publication date and when the check ran.
+
+A packaged copy is offered a release only once that release's download for this
+system is attached with a SHA-256 digest, so a release that is still being
+published is never announced. Installing is always a separate, confirmed step:
+
+| How this copy was installed | Update button | What happens |
+|---|---|---|
+| Signed Mac app (not Homebrew) | **Download and install…** | Downloads the macOS archive from this repository's fixed release URL (GitHub download hosts only), checks size and SHA-256, extracts it with `ditto`, requires a valid signature from the *same* Developer ID team as the running copy, Gatekeeper approval and the expected version. After you confirm, the app quits; a small helper swaps the bundles (restoring the old one if the swap fails) and reopens it. |
+| Homebrew on macOS | **Update with Homebrew…** | Runs `brew upgrade --cask rockbox-library-manager` and checks that Homebrew installed the new version, then offers a restart. |
+| Windows / Linux standalone folder | **Download update…** | Saves the verified archive to your Downloads folder and opens it. Extract it and replace the application folder yourself. |
+| Source checkout | — | Update with Git or pip; use **View release ↗** for the notes. |
+
+Ad-hoc signed Mac builds (pull-request artifacts) are never replaced
+automatically. The app never installs while a library, database or media
+operation is running, never runs downloaded code before its checks pass, and
+keeps existing settings and backups in their established locations. A failed or
+cancelled download leaves nothing behind; details go to the application log.
 
 ## Artist and album background
 

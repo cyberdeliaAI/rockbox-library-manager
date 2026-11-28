@@ -26,6 +26,12 @@
 - Verify every attached release download against its SHA-256 digest and support
   draft-first publication; pin workflow actions to commit SHAs with Dependabot
   updates and add a single aggregated **Verified** test check.
+- Show release notes and the time of the last check in **Settings → Application
+  updates**, and offer a release only once this system's download is attached
+  with a SHA-256 digest. Install verified updates in the app: signed Mac apps
+  (same Developer ID team, Gatekeeper, version) are swapped and restarted,
+  Homebrew copies use `brew upgrade --cask`, and Windows/Linux receive a
+  verified download to extract. Automatic checks remain optional and off.
 
 ## 1.6.0-beta.1
 
