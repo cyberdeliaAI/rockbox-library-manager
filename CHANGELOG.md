@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add **Player tools** to the sidebar with access to PodBox preparation, Rockbox
+- Add **Player** to the sidebar with access to PodBox preparation, Rockbox
   database updates, media preparation, EQ, listening history and integrity checks.
 - Add read-only player inspection for firmware, PodBox layout, database masters,
   artwork-cache location, sound-index record count and interrupted installations.
@@ -32,6 +32,13 @@
   (same Developer ID team, Gatekeeper, version) are swapped and restarted,
   Homebrew copies use `brew upgrade --cask`, and Windows/Linux receive a
   verified download to extract. Automatic checks remain optional and off.
+- Turn **Player** into the central place for the connected player: name, model,
+  firmware, storage bar, layout, database and sound-index files, the last local
+  library backup and interrupted installations, read from fixed paths only.
+- Keep only settings in **Settings**; open tools from **Player** or the new
+  **Player** menu. Add **Help** with a welcome guide (shown once on a first start
+  without a music folder), keyboard shortcuts, the user guide, issue reporting
+  and the log folder.
 
 ## 1.6.0-beta.1
 

@@ -1,8 +1,10 @@
 # Rockbox preparation tools
 
-Open **Player tools → PodBox preparation…** or **Settings → Rockbox preparation
-tools…**. For an existing Rockbox database in `.rockbox`, **Player tools →
-Rockbox database…** opens the tag updater.
+Open **Player → PodBox preparation…** (or the **Player** menu). For an existing
+Rockbox database in `.rockbox`, **Player → Rockbox database…** opens the tag
+updater. The **Player** page itself shows the connected player's name, target,
+firmware, storage, layout, database and sound-index files, the last local library
+backup and any interrupted installation, read from fixed paths only.
 
 Choose the player root and select **Inspect player** for a read-only overview.
 It shows the target and version from `rockbox-info.txt`, the PodBox layout,
@@ -120,7 +122,7 @@ the check: preserve the backup and inspect the mapping before manual recovery.
 
 ## EQ Refit and guest credits
 
-**Settings → EQ Refit…** uses PodBox's numerical fitter (NumPy) on a ten-slot EQ
+**Player → EQ Refit…** uses PodBox's numerical fitter (NumPy) on a ten-slot EQ
 preset. Select a maximum band count, tolerance and 44.1/48 kHz sample rate, then
 review original/refitted curves, weighted/raw errors and peak-boost/precut advice.
 An over-tolerance fit cannot be exported. Export uses a **new** `.cfg` filename;

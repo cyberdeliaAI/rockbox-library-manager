@@ -55,15 +55,16 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   **Release notes…** shows what changed. Signed Mac apps install a verified
   update and restart, Homebrew copies use `brew upgrade`, and Windows/Linux get
   a SHA-256-verified download; installing is always a separate, confirmed step.
-- Open **Player tools** in the sidebar for PodBox preparation, Rockbox database
+- Open **Player** in the sidebar to see the connected player (firmware, storage,
+  database files, last backup) and open PodBox preparation, Rockbox database
   updates, media preparation, EQ presets, listening history and audio integrity.
   Choose **PodBox preparation… → Inspect player** to see the firmware target,
   library layout, presence of database and artwork-cache files, and sound-index record count.
-- Use **Settings → Rockbox preparation tools…** to build/update or rebuild an
+- Use **Player → PodBox preparation…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete
   library backup. The existing Rockbox database tag updater remains separate.
-- Use **Settings → EQ Refit…** to compare response curves and export a new preset
+- Use **Player → EQ Refit…** to compare response curves and export a new preset
   with fewer active bands. Originals and precut remain unchanged.
 - Filter **Album details… → Guest credits** for read-only suggestions inferred
   from title/artist text. Unknown band names can be split incorrectly; review them.
@@ -75,9 +76,8 @@ Rockbox artwork, health and tagging workflows retain their existing support.
 
 ## Install and run
 
-The **1.6.0 beta** additionally offers **Settings → Listening history and
-statistics…** (reviewed log import, local statistics, CSV/JSON export and optional
-manual Last.fm/ListenBrainz scrobbling) and **Settings → Check audio integrity…**
+The **1.6.0 beta** additionally offers **Player → Listening history…** (reviewed log import, local statistics, CSV/JSON export and optional
+manual Last.fm/ListenBrainz scrobbling) and **Player → Audio integrity…**
 (read-only full audio decoding with external FFmpeg). Opening these tools never
 submits listening data. See [listening history and integrity](docs/listening-and-integrity.md)
 for timezone review, account setup, uncertain submissions and scan limitations.
@@ -236,7 +236,7 @@ an album. The filters group the results:
   and missing or unreadable tags.
 - **Database**: several values in one tag (for example two `GENRE` fields) and
   years such as `c. 1982`. Rockbox keeps one value per tag, and
-  **Settings → Rockbox database…** stops at these files until they are fixed.
+  **Player → Rockbox database…** stops at these files until they are fixed.
 - **Genres**: combined text such as `Pop;Rock`, which Rockbox lists as a genre of
   its own, and spellings it lists separately (`Hip Hop` next to `Hip-Hop`; case
   differences are already merged by Rockbox).
@@ -356,7 +356,7 @@ and 3.13; FFmpeg is installed on Windows and Linux for the conversion tests.
 **Version 1.0.0** is the first public release.
 
 **Version 1.1.0** includes a fix for PodBox's `/<HDD0>/Music/...` database
-paths, including on Windows. It provides **Settings → Rockbox database…** for previewing tag
+paths, including on Windows. It provides **Player → Rockbox database…** for previewing tag
 updates to an existing iPod index, making verified local backups and restoring
 them. This is experimental until tested on the player; see the
 [database update and recovery guide](docs/rockbox-database.md).

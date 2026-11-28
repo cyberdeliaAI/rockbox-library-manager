@@ -105,6 +105,60 @@ class PreparationDialogTests(unittest.TestCase):
         self.assertNotIn("iPod Video", self.dialog.text.get("1.0", "end"))
         self.assertIn("Choose the player root", self.dialog.status.cget("text"))
 
+    def test_player_hub_shows_detected_player_storage_backups_and_warnings(self):
+        device, _ = make_player(self.base)
+        user = device / ".rockbox/library/user"
+        user.mkdir(parents=True, exist_ok=True)
+        (user / "player_name.txt").write_text("Wilf's iPod\n", encoding="utf-8")
+        (self.base / "Config/podbox-library-backups/20261128-101500-0123abcd").mkdir(parents=True)
+        self.app.music_root_var.set(str(device / "Music"))
+        self.app.set_view("player")
+        self.wait(lambda: not self.app._player_refreshing)
+        self.assertIn("Wilf's iPod", self.app.player_summary.cget("text"))
+        self.assertIn("iPod Video", self.app.player_summary.cget("text"))
+        self.assertIn("free of", self.app.player_capacity_label.cget("text"))
+        details = self.app.player_details.cget("text")
+        self.assertIn("2026-11-28 10:15", details)
+        self.assertIn("supported by PodBox preparation", details)
+        self.assertFalse(self.app.player_warning.winfo_manager())
+        (device / ".rockbox" / pb.JOURNAL).touch()
+        self.app.refresh_player()
+        self.wait(lambda: not self.app._player_refreshing)
+        self.assertIn("interrupted installation", self.app.player_warning.cget("text"))
+        self.app.music_root_var.set("")
+        self.app.refresh_player()
+        self.wait(lambda: not self.app._player_refreshing)
+        self.assertEqual(self.app.player_summary.cget("text"), "No music folder selected")
+
+    def test_settings_hold_settings_and_menus_reach_every_tool(self):
+        def texts(widget):
+            for child in widget.winfo_children():
+                try:
+                    yield str(child.cget("text"))
+                except Exception:
+                    pass
+                yield from texts(child)
+        settings = set(texts(self.app.settings_view))
+        for launcher in ("Rockbox preparation tools…", "EQ Refit…", "Listening history and statistics…",
+                         "Check audio integrity…", "Scan and prepare…", "Rockbox database…"):
+            self.assertNotIn(launcher, settings)
+        self.assertIn("Open log folder", settings)
+        labels = {self.app.player_menu.entrycget(i, "label") for i in range(self.app.player_menu.index("end") + 1)
+                  if self.app.player_menu.type(i) == "command"}
+        self.assertTrue({"PodBox preparation…", "Rockbox database…", "Prepare media…", "EQ Refit…",
+                         "Listening history…", "Audio integrity…"} <= labels)
+        self.app.show_shortcuts()
+        shortcuts = set(texts(self.app._shortcuts_window))
+        self.assertIn("Scan the library", shortcuts)
+        self.app._shortcuts_window.destroy()
+        self.assertNotIn("first_run_done", self.app.config)
+        self.app.show_welcome()
+        get_started = [w for w in self.app._welcome_window.winfo_children()
+                       if w.winfo_class() == "TButton" and w.cget("text") == "Get started"]
+        get_started[0].invoke()
+        self.assertTrue(self.app.config["first_run_done"])
+        self.assertFalse(self.app._welcome_window.winfo_exists())
+
     def test_eq_real_fit_plot_export_and_busy_retry(self):
         self.app.open_eq_refit()
         self.dialog = self.app._eq_dialog

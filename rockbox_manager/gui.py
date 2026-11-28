@@ -122,6 +122,10 @@ def friendly_reason(text: str) -> str:
 # ----------------------------------------------------------------------
 # Paths and config
 # ----------------------------------------------------------------------
+USER_GUIDE_URL = "https://github.com/cyberdeliaAI/rockbox-library-manager#readme"
+ISSUE_URL = "https://github.com/cyberdeliaAI/rockbox-library-manager/issues/new"
+
+
 def local_app_dir() -> Path:
     """Reuse the existing Rockbox artwork config location for a seamless upgrade."""
     return engine.get_config_path().parent
@@ -441,6 +445,7 @@ class ArtworkApp:
         self._build_ui()
         self._install_wheel_router()
         self._install_shortcuts()
+        self._build_menubar()
         self._install_log_tee()
         self._load_credentials_into_ui()
         self.refresh_counts()
@@ -537,7 +542,7 @@ class ArtworkApp:
         self.nav_health.pack(fill="x")
 
         self._section_label(bar, "Tools", C["sidebar"], pady=(16, 4), padx=15)
-        self.nav_player = NavItem(bar, self.F, "Player tools", lambda: self.set_view("player"), count=False)
+        self.nav_player = NavItem(bar, self.F, "Player", lambda: self.set_view("player"), count=False)
         self.nav_player.pack(fill="x")
         self.nav_activity = NavItem(bar, self.F, "Activity log", lambda: self.set_view("activity"), count=False)
         self.nav_activity.pack(fill="x")
@@ -839,7 +844,34 @@ class ArtworkApp:
         scroll.pack(fill="both", expand=True)
         body = tk.Frame(scroll.inner, bg=C["bg"], padx=24, pady=18)
         body.pack(fill="x")
-        tk.Label(body, text="Player tools", bg=C["bg"], fg=C["text"], font=self.F.h1).pack(anchor="w", pady=(0, 14))
+        self.player_body = body
+        header = tk.Frame(body, bg=C["bg"])
+        header.pack(fill="x", pady=(0, 14))
+        tk.Label(header, text="Player", bg=C["bg"], fg=C["text"], font=self.F.h1).pack(side="left")
+        self.player_refresh_btn = ttk.Button(header, text="Refresh", style="Small.TButton", command=self.refresh_player)
+        self.player_refresh_btn.pack(side="right")
+
+        card = self._settings_card(body, "Connected player", "")
+        self.player_summary = tk.Label(card, text="Checking the music folder…", bg=C["panel"], fg=C["text"],
+                                       font=self.F.body_b, anchor="w", justify="left", wraplength=760)
+        self.player_summary.pack(fill="x")
+        self.player_capacity = tk.Canvas(card, height=10, bg=C["input"], highlightthickness=0, bd=0)
+        self.player_capacity.pack(fill="x", pady=(10, 4))
+        self.player_capacity.bind("<Configure>", lambda _e: self._draw_player_capacity())
+        self.player_capacity_label = tk.Label(card, text="", bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w")
+        self.player_capacity_label.pack(fill="x")
+        self.player_details = tk.Label(card, text="", bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w",
+                                       justify="left", wraplength=760)
+        self.player_details.pack(fill="x", pady=(8, 0))
+        self.player_warning = tk.Label(card, text="", bg=C["panel"], fg=C["warn"], font=self.F.small_b, anchor="w",
+                                       justify="left", wraplength=760)
+        self.player_status: dict[str, Any] = {}
+        self._player_refreshing = False
+
+        self.player_pages = tk.Frame(body, bg=C["bg"])
+        self.player_pages.pack(fill="x", pady=(14, 0))
+        tools = tk.Frame(self.player_pages, bg=C["bg"])
+        tools.pack(fill="x")
         sections = {
             "Player library": [
                 ("PodBox preparation…", self.open_podbox_tools,
@@ -850,7 +882,8 @@ class ArtworkApp:
             "Music and listening": [
                 ("Prepare media…", self.open_media_tools, "Convert high-resolution FLAC and resize or replace covers."),
                 ("EQ Refit…", self.open_eq_refit, "Compare equalizer curves and export a new preset."),
-                ("Listening history…", self.open_listening_history, "Import a listening log and review listening statistics."),
+                ("Listening history…", self.open_listening_history,
+                 "Import .scrobbler.log or PodBox playback.log and review listening statistics."),
                 ("Audio integrity…", self.open_audio_integrity, "Check audio files with a full FFmpeg decode."),
             ],
         }
@@ -858,7 +891,7 @@ class ArtworkApp:
         # One button width for every card keeps the descriptions aligned across cards.
         button_width = max(len(label) for actions in sections.values() for label, _, _ in actions)
         for title, actions in sections.items():
-            card = self._settings_card(body, title, "")
+            card = self._settings_card(tools, title, "")
             rows = tk.Frame(card, bg=C["panel"])
             rows.pack(fill="x", pady=(8, 0))
             rows.columnconfigure(1, weight=1)
@@ -868,6 +901,85 @@ class ArtworkApp:
                 self.player_buttons.append(button)
                 tk.Label(rows, text=description, bg=C["panel"], fg=C["muted"], font=self.F.small,
                          anchor="w", justify="left", wraplength=470).grid(row=i, column=1, sticky="w", padx=(16, 0))
+
+    def refresh_player(self) -> None:
+        """Read the connected player's fixed paths in the background; never walks the music."""
+        if self._player_refreshing:
+            return
+        self._player_refreshing = True
+        self.player_refresh_btn.state(["disabled"])
+        music = self._valid_music_root(silent=True)
+        backups = local_app_dir() / "podbox-library-backups"
+
+        def work() -> None:
+            from . import podbox_tools
+            from .rockbox_database import DatabaseError, discover_device
+            result: dict[str, Any] = {"music": str(music) if music else ""}
+            try:
+                device = discover_device(music) if music else None
+                if device is not None:
+                    result["status"] = podbox_tools.player_status(device)
+                    usage = shutil.disk_usage(device)
+                    result["usage"] = (usage.total, usage.used, usage.free)
+                stamps = sorted(p.name[:15] for p in backups.iterdir()
+                                if p.is_dir() and re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{8}", p.name)) if backups.is_dir() else []
+                result["backup"] = stamps[-1] if stamps else ""
+            except (DatabaseError, podbox_tools.PodBoxError, OSError) as exc:
+                result["error"] = str(exc)
+            self.ui_queue.put(("ui_callback", (self._show_player_status, (result,))))
+
+        threading.Thread(target=work, name="player-status", daemon=True).start()
+
+    def _show_player_status(self, result: dict[str, Any]) -> None:
+        self._player_refreshing = False
+        self.player_refresh_btn.state(["!disabled"])
+        self.player_status = result
+        status = result.get("status")
+        self.player_warning.pack_forget()
+        if not status:
+            self.player_summary.configure(text="No player found" if result.get("music") else "No music folder selected")
+            hint = result.get("error") or ("Connect the iPod and choose its Music folder with Music folder… in the "
+                                           "sidebar. The player root must contain .rockbox.")
+            self.player_details.configure(text=hint)
+            self.player_capacity_label.configure(text="")
+            self._draw_player_capacity()
+            return
+        name = status.get("name") or Path(status["root"]).name or status["root"]
+        self.player_summary.configure(text=f"{name}  ·  {status['target_name']}  ·  firmware {status['version']}")
+        total, used, free = result.get("usage") or (0, 0, 0)
+        self.player_capacity_label.configure(
+            text=f"{format_bytes(free)} free of {format_bytes(total)}" if total else "Storage size unavailable")
+        self._draw_player_capacity()
+        layout = status.get("layout")
+        backup = result.get("backup") or ""
+        backup_text = f"{backup[:4]}-{backup[4:6]}-{backup[6:8]} {backup[9:11]}:{backup[11:13]}" if backup else "none yet"
+        files = status.get("files", {})
+        lines = [f"PodBox layout: {layout if layout is not None else 'not initialized'}"
+                 + ("  ·  supported by PodBox preparation" if status.get("supported") else ""),
+                 f"PodBox database: {files.get('PodBox database master', 'Absent')}  ·  "
+                 f"Rockbox database: {files.get('Rockbox database master', 'Absent')}",
+                 f"Sound index: {files.get('PodBox sound index', 'Absent')}  ·  "
+                 f"Artwork cache: {files.get('PodBox artwork cache directory', 'Absent')}",
+                 f"Last local PodBox library backup: {backup_text}",
+                 f"Root: {status['root']}"]
+        self.player_details.configure(text="\n".join(lines))
+        warnings = list(status.get("notes", []))
+        if status.get("interrupted"):
+            warnings.insert(0, "An interrupted installation needs recovery: open PodBox preparation… and choose "
+                               "Recover interrupted installation.")
+        if warnings:
+            self.player_warning.configure(text="\n".join(warnings))
+            self.player_warning.pack(fill="x", pady=(8, 0))
+
+    def _draw_player_capacity(self) -> None:
+        canvas = self.player_capacity
+        canvas.delete("all")
+        total, used, _free = (self.player_status or {}).get("usage") or (0, 0, 0)
+        width = max(1, canvas.winfo_width())
+        if total:
+            fraction = min(1.0, max(0.0, used / total))
+            canvas.create_rectangle(0, 0, int(width * fraction), 10, fill=C["warn"] if fraction > .95 else C["accent"],
+                                    width=0)
 
     def open_rockbox_database(self) -> None:
         root = self._valid_music_root(silent=False)
@@ -1007,7 +1119,7 @@ class ArtworkApp:
         self.output_size_var.trace_add("write", lambda *_a: self._mark_settings_dirty())
 
         media_card = self._settings_card(left, "Prepare media for PodBox",
-            "Scan hi-res FLAC and artwork sizes. Preview and select files before converting or resizing; find better sources for small artwork.")
+            "Defaults for Player → Tools → Prepare media…: backups of originals and the FFmpeg used for FLAC conversion.")
         ttk.Checkbutton(media_card, text="Back up originals before converting or resizing",
                         variable=self.media_backup_var).pack(anchor="w")
         self._field_label(media_card, "Local backup folder", "Applies to media conversion and resizing. Rockbox database backups remain mandatory.")
@@ -1024,8 +1136,7 @@ class ArtworkApp:
             var.trace_add("write", lambda *_a: self._mark_settings_dirty())
         media_buttons = tk.Frame(media_card, bg=C["panel"])
         media_buttons.pack(fill="x", pady=(12, 0))
-        ttk.Button(media_buttons, text="Scan and prepare…", command=self.open_media_tools).pack(side="left")
-        ttk.Button(media_buttons, text="Open backups", command=lambda: open_in_file_manager(Path(self.media_backup_path_var.get()).expanduser())).pack(side="left", padx=(7, 0))
+        ttk.Button(media_buttons, text="Open backups", command=lambda: open_in_file_manager(Path(self.media_backup_path_var.get()).expanduser())).pack(side="left")
 
         store = self._settings_card(left, "Local data", "Index and thumbnails are stored on this computer.")
         self._field_label(store, "Database")
@@ -1053,18 +1164,6 @@ class ArtworkApp:
                                        command=self.open_log_folder)
         self.open_log_btn.pack(anchor="w", pady=(7, 0))
 
-        device_db = self._settings_card(left, "Rockbox database", "Update the iPod database after editing tags, with verified local backups.")
-        ttk.Button(device_db, text="Rockbox database…", command=self.open_rockbox_database).pack(anchor="w")
-
-        podbox = self._settings_card(left, "Rockbox tools", "Build/update the database, prepare the player artwork cache and run soundscan. Requires supported PodBox layout 5; includes local previews and backups.")
-        ttk.Button(podbox, text="Rockbox preparation tools…", command=self.open_podbox_tools).pack(anchor="w")
-        eq = self._settings_card(left, "EQ Refit", "Compare EQ response curves and export a new preset with fewer active bands. Guest-credit suggestions are in Album details → Guest credits.")
-        ttk.Button(eq, text="EQ Refit…", command=self.open_eq_refit).pack(anchor="w")
-
-        listening = self._settings_card(left, "Listening history", "Import a reviewed .scrobbler.log, view local statistics and export history. Last.fm / ListenBrainz sending is optional and always manual.")
-        ttk.Button(listening, text="Listening history and statistics…", command=self.open_listening_history).pack(anchor="w")
-        integrity = self._settings_card(left, "Audio integrity", "Run a separate, read-only full decode with external FFmpeg. This can take much longer than the normal scan and does not repair or normalize music.")
-        ttk.Button(integrity, text="Check audio integrity…", command=self.open_audio_integrity).pack(anchor="w")
 
         update_card = self._settings_card(right, "Application updates",
             "Check GitHub for a newer stable version, read its release notes and get a download verified "
@@ -1229,6 +1328,135 @@ class ArtworkApp:
         bind(f"<{MOD}-comma>", lambda: self.set_view("settings"))
         bind(f"<{MOD}-equal>", lambda: self.set_zoom(self.zoom + 20))
         bind(f"<{MOD}-minus>", lambda: self.set_zoom(self.zoom - 20))
+
+    def shortcut_list(self) -> list[tuple[str, str]]:
+        return [(f"{MOD_LABEL}F", "Search the library"), (f"{MOD_LABEL}R", "Scan the library"),
+                (f"{MOD_LABEL}O", "Choose an image file for the selected item"),
+                (f"{MOD_LABEL}V", "Paste an image or image URL"), (f"{MOD_LABEL}S", "Save the chosen artwork"),
+                (f"{MOD_LABEL}L", "Show the activity log"), (f"{MOD_LABEL},", "Open Settings"),
+                (f"{MOD_LABEL}=  /  {MOD_LABEL}-", "Larger / smaller thumbnails")]
+
+    def _build_menubar(self) -> None:
+        """Application menus: every tool is also reachable from the sidebar views."""
+        menubar = tk.Menu(self.root)
+        if IS_MAC:
+            app_menu = tk.Menu(menubar, name="apple", tearoff=False)
+            app_menu.add_command(label=f"About {APP_NAME}", command=self.show_about)
+            menubar.add_cascade(menu=app_menu)
+            try:
+                self.root.createcommand("tk::mac::ShowPreferences", lambda: self.set_view("settings"))
+            except tk.TclError:
+                pass
+        file_menu = tk.Menu(menubar, tearoff=False)
+        file_menu.add_command(label="Choose music folder…", command=self.choose_music_root)
+        file_menu.add_command(label="Scan library", accelerator=f"{MOD_LABEL}R", command=self.scan_library)
+        if not IS_MAC:
+            file_menu.add_separator()
+            file_menu.add_command(label="Settings", accelerator=f"{MOD_LABEL},", command=lambda: self.set_view("settings"))
+            file_menu.add_separator()
+            file_menu.add_command(label="Quit", command=self.on_close)
+        menubar.add_cascade(label="File", menu=file_menu)
+        player_menu = tk.Menu(menubar, tearoff=False)
+        player_menu.add_command(label="Player overview", command=lambda: self.set_view("player"))
+        player_menu.add_separator()
+        for label, command in (("PodBox preparation…", self.open_podbox_tools),
+                               ("Rockbox database…", self.open_rockbox_database),
+                               ("Prepare media…", self.open_media_tools), ("EQ Refit…", self.open_eq_refit),
+                               ("Listening history…", self.open_listening_history),
+                               ("Audio integrity…", self.open_audio_integrity)):
+            player_menu.add_command(label=label, command=command)
+        menubar.add_cascade(label="Player", menu=player_menu)
+        help_menu = tk.Menu(menubar, name="help", tearoff=False)
+        help_menu.add_command(label="Welcome guide…", command=self.show_welcome)
+        help_menu.add_command(label="Keyboard shortcuts…", command=self.show_shortcuts)
+        help_menu.add_separator()
+        help_menu.add_command(label="User guide ↗", command=lambda: webbrowser.open(USER_GUIDE_URL))
+        help_menu.add_command(label="Report an issue ↗", command=lambda: webbrowser.open(ISSUE_URL))
+        help_menu.add_separator()
+        help_menu.add_command(label="Open log folder", command=self.open_log_folder)
+        if not IS_MAC:
+            help_menu.add_command(label=f"About {APP_NAME}", command=self.show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        self.root.configure(menu=menubar)
+        self.menubar, self.player_menu, self.help_menu = menubar, player_menu, help_menu
+
+    def show_about(self) -> None:
+        messagebox.showinfo(APP_NAME, f"{APP_NAME} {APP_VERSION}\n\nA desktop companion for Rockbox and PodBox.\n"
+                            "Licensed under GPL-2.0-only.\n\nhttps://github.com/cyberdeliaAI/rockbox-library-manager",
+                            parent=self.root)
+
+    def _dialog(self, title: str, size: str) -> tk.Toplevel:
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.configure(bg=C["panel"])
+        win.transient(self.root)
+        win.geometry(size)
+        return win
+
+    def show_shortcuts(self) -> None:
+        win = self._dialog("Keyboard shortcuts", "460x360")
+        grid = tk.Frame(win, bg=C["panel"], padx=18, pady=16)
+        grid.pack(fill="both", expand=True)
+        for row, (keys, action) in enumerate(self.shortcut_list()):
+            tk.Label(grid, text=keys, bg=C["panel"], fg=C["text"], font=self.F.small_b, anchor="w").grid(
+                row=row, column=0, sticky="w", pady=3)
+            tk.Label(grid, text=action, bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w").grid(
+                row=row, column=1, sticky="w", padx=(18, 0), pady=3)
+        ttk.Button(win, text="Close", command=win.destroy).pack(anchor="e", padx=18, pady=(0, 14))
+        self._shortcuts_window = win
+
+    def show_welcome(self) -> None:
+        """A short first-run guide; it can be reopened from Help and changes nothing on its own."""
+        previous = getattr(self, "_welcome_window", None)
+        if previous is not None and previous.winfo_exists():
+            previous.lift()
+            return
+        win = self._dialog(f"Welcome to {APP_NAME}", "620x560")
+        body = tk.Frame(win, bg=C["panel"], padx=22, pady=18)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text=f"Welcome to {APP_NAME}", bg=C["panel"], fg=C["text"], font=self.F.title,
+                 anchor="w").pack(fill="x")
+        tk.Label(body, text="Four steps to a tidy Rockbox or PodBox library. Nothing is written until you start a "
+                            "tool and confirm its reviewed changes.", bg=C["panel"], fg=C["muted"], font=self.F.small,
+                 anchor="w", justify="left", wraplength=560).pack(fill="x", pady=(4, 12))
+        root_label = tk.StringVar(value=self.music_root_var.get().strip() or "Not chosen yet")
+
+        def choose() -> None:
+            self.choose_music_root()
+            root_label.set(self.music_root_var.get().strip() or "Not chosen yet")
+
+        steps = (
+            ("1  Choose your music folder", "Pick the Music folder on the connected iPod, or a library on this computer."),
+            ("2  Find artwork", "Missing covers are listed under Browse. Artwork is written as square baseline JPEG "
+                                f"({self.output_name}); change the name and size in Settings."),
+            ("3  Look after the player", "Player shows firmware, storage and backups, and opens PodBox preparation, "
+                                         "the Rockbox database updater, media preparation and listening history."),
+            ("4  Stay up to date", "Checking for new versions is optional. You can always check manually in Settings."),
+        )
+        for index, (title, text) in enumerate(steps):
+            step = tk.Frame(body, bg=C["panel"])
+            step.pack(fill="x", pady=6)
+            tk.Label(step, text=title, bg=C["panel"], fg=C["text"], font=self.F.body_b, anchor="w").pack(fill="x")
+            tk.Label(step, text=text, bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w", justify="left",
+                     wraplength=560).pack(fill="x")
+            if index == 0:
+                row = tk.Frame(step, bg=C["panel"])
+                row.pack(fill="x", pady=(4, 0))
+                ttk.Button(row, text="Choose music folder…", command=choose).pack(side="left")
+                tk.Label(row, textvariable=root_label, bg=C["panel"], fg=C["faint"], font=self.F.tiny,
+                         anchor="w").pack(side="left", padx=(10, 0))
+            if index == 3:
+                ttk.Checkbutton(step, text="Check automatically (at most once a day)", variable=self.auto_updates_var,
+                                command=self._toggle_auto_updates).pack(anchor="w", pady=(4, 0))
+
+        def done() -> None:
+            self.config["first_run_done"] = True
+            self._persist_basic_config()
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", done)
+        ttk.Button(win, text="Get started", style="Accent.TButton", command=done).pack(anchor="e", padx=22, pady=(0, 16))
+        self._welcome_window = win
 
     def _register_drop_target(self, widget: tk.Misc, on_drop: Callable[[Any], None],
                               on_hover: Optional[Callable[[Any, bool], None]] = None) -> None:
@@ -1657,6 +1885,8 @@ class ArtworkApp:
             nav.set_active(view == "library" and key == self.status_filter)
         self.nav_health.set_active(view == "health")
         self.nav_player.set_active(view == "player")
+        if view == "player":
+            self.refresh_player()
         self.nav_activity.set_active(view == "activity")
         self.nav_settings.set_active(view == "settings")
         if view == "health":
@@ -3567,6 +3797,8 @@ def main() -> int:
         return 1
     holder["app"] = app
     root.report_callback_exception = app.report_callback_exception
+    if not app.config.get("first_run_done") and not app.music_root_var.get().strip():
+        root.after(500, app.show_welcome)
     root.mainloop()
     app_log.info("Closed")
     app_log.shutdown()

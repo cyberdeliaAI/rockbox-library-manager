@@ -6,7 +6,7 @@ database workflows retain their existing behavior.
 
 ## Local history
 
-Open **Settings → Listening history and statistics…**. Opening loads local data
+Open **Player → Listening history…**. Opening loads local data
 only. Choose a `.scrobbler.log` exported by your player's scrobbler plugin. The
 app does not derive events from aggregate play counts or modify playback data.
 
@@ -108,7 +108,7 @@ References: [portable-player log](https://github.com/anthonyfletcher/podbox/blob
 
 ## Audio integrity: separate full decoding
 
-Open **Settings → Check audio integrity…**, choose a music folder and select
+Open **Player → Audio integrity…**, choose a music folder and select
 **Start full decode**. External FFmpeg is required; the executable selected in
 Settings is used, falling back to PATH. Normal scans and artwork still work
 without FFmpeg. This operation never starts as part of a normal scan or Health.
