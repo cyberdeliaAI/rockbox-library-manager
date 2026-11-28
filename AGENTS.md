@@ -56,6 +56,14 @@ and updates to an existing Rockbox database.
   exact-event deduplication, local statistics and export. `scrobbling.py`: explicit
   account authorization, reviewed submissions and per-account service receipts.
   `integrity.py`: read-only full FFmpeg decoding; `activity_dialog.py`: Tk tools.
+- `player_content.py` / `content_dialog.py`: PodBox games and e-books on the
+  player, reviewed additions (albums, `.pbg`, e-books) with hidden verified copies
+  and a recovery journal, backed-up removals, game-save backups and the verified
+  cyberdeliaAI/podbox-games catalogue. `pbg.py` / `ebooks.py`: bounded, read-only
+  cart and e-book parsers following PodBox's loaders. Never write `.rockbox/library`.
+- `app_log.py`: private rotating diagnostics log and exception hooks.
+  `self_update.py`: verified update downloads and install routes (signed Mac app,
+  Homebrew, manual portable download); installing is always explicit.
 - `tests/`: unit and real Tk dialog tests, with a FLAC fixture.
 - `README.md`, `docs/media-preparation.md`, and `docs/rockbox-database.md`:
   documented workflows, limitations, and recovery behavior.

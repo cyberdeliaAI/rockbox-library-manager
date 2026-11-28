@@ -850,6 +850,10 @@ class ArtworkApp:
         tk.Label(header, text="Player", bg=C["bg"], fg=C["text"], font=self.F.h1).pack(side="left")
         self.player_refresh_btn = ttk.Button(header, text="Refresh", style="Small.TButton", command=self.refresh_player)
         self.player_refresh_btn.pack(side="right")
+        self.player_add_btn = ttk.Button(header, text="Add to player…", style="Accent.TButton",
+                                         command=self.open_add_content)
+        self.player_add_btn.pack(side="right", padx=(0, 8))
+        self._register_drop_target(body, lambda event: self.open_add_content(self._dropped_paths(event)))
 
         card = self._settings_card(body, "Connected player", "")
         self.player_summary = tk.Label(card, text="Checking the music folder…", bg=C["panel"], fg=C["text"],
@@ -868,10 +872,18 @@ class ArtworkApp:
         self.player_status: dict[str, Any] = {}
         self._player_refreshing = False
 
+        self.player_tabs = Segmented(body, self.F, [("tools", "Tools"), ("games", "Games"), ("books", "E-books")],
+                                     "tools", command=self.set_player_tab)
+        self.player_tabs.pack(anchor="w", pady=(16, 0))
         self.player_pages = tk.Frame(body, bg=C["bg"])
-        self.player_pages.pack(fill="x", pady=(14, 0))
+        self.player_pages.pack(fill="x", pady=(12, 0))
         tools = tk.Frame(self.player_pages, bg=C["bg"])
+        self.player_page_frames = {"tools": tools, "games": self._build_games_page(self.player_pages),
+                                   "books": self._build_books_page(self.player_pages)}
+        self.player_tab = "tools"
         tools.pack(fill="x")
+        self.player_content: Any = None
+        self._player_content_loading = False
         sections = {
             "Player library": [
                 ("PodBox preparation…", self.open_podbox_tools,
@@ -901,6 +913,261 @@ class ArtworkApp:
                 self.player_buttons.append(button)
                 tk.Label(rows, text=description, bg=C["panel"], fg=C["muted"], font=self.F.small,
                          anchor="w", justify="left", wraplength=470).grid(row=i, column=1, sticky="w", padx=(16, 0))
+
+    def _content_tree(self, parent: tk.Misc, columns: tuple[tuple[str, str, int], ...], *, tree_label: str = "",
+                      rowheight: int = 30) -> ttk.Treeview:
+        style = f"Content{rowheight}.Treeview"
+        st = ttk.Style()
+        st.configure(style, background=C["bg"], fieldbackground=C["bg"], foreground=C["text"],
+                     bordercolor=C["border"], rowheight=rowheight, relief="flat", font=self.F.small)
+        st.configure(style + ".Heading", background=C["panel"], foreground=C["muted"], font=self.F.small_b)
+        st.map(style, background=[("selected", C["accent_lo"])])
+        tree = ttk.Treeview(parent, columns=[c[0] for c in columns], show="tree headings" if tree_label else "headings",
+                            style=style, height=10, selectmode="extended")
+        if tree_label:
+            tree.heading("#0", text=tree_label)
+            tree.column("#0", width=260, stretch=True)
+        for key, text, width in columns:
+            tree.heading(key, text=text)
+            tree.column(key, width=width, stretch=key in ("location", "status", "title"))
+        tree.tag_configure("problem", foreground=C["warn"])
+        return tree
+
+    def _build_games_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("Add games…", lambda: self.open_add_content(kind="game")),
+                              ("Get games…", self.open_game_catalog),
+                              ("Back up saves…", self.backup_selected_saves),
+                              ("Remove…", lambda: self.remove_selected_content("games"))):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.games_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                   justify="left", wraplength=900)
+        self.games_note.pack(fill="x", pady=(0, 6))
+        self.games_tree = self._content_tree(page, (("author", "Author", 140), ("version", "Version", 70),
+                                                    ("location", "Location", 240), ("status", "Status", 260)),
+                                             tree_label="Game", rowheight=52)
+        self.games_tree.pack(fill="both", expand=True)
+        self._game_logos: list[Any] = []
+        return page
+
+    def _build_books_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("Add e-books…", lambda: self.open_add_content(kind="book")),
+                              ("Remove…", lambda: self.remove_selected_content("books"))):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.books_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                   justify="left", wraplength=900)
+        self.books_note.pack(fill="x", pady=(0, 6))
+        self.books_tree = self._content_tree(page, (("title", "Title", 220), ("author", "Author", 150),
+                                                    ("series", "Series", 140), ("format", "Format", 60),
+                                                    ("status", "Status", 200), ("location", "Location", 220)))
+        self.books_tree.pack(fill="both", expand=True)
+        return page
+
+    def set_player_tab(self, tab: str) -> None:
+        self.player_tab = tab
+        for key, frame in self.player_page_frames.items():
+            if key == tab:
+                frame.pack(fill="x")
+            else:
+                frame.pack_forget()
+        if tab in ("games", "books") and self.player_content is None:
+            self.refresh_player_content()
+
+    def _player_root(self) -> Optional[Path]:
+        status = (self.player_status or {}).get("status")
+        return Path(status["root"]) if status else None
+
+    def _dropped_paths(self, event: Any) -> list[Path]:
+        try:
+            return [Path(p) for p in self.root.tk.splitlist(event.data)]
+        except tk.TclError:
+            return []
+
+    def refresh_player_content(self) -> None:
+        device = self._player_root()
+        if device is None:
+            for note in (self.games_note, self.books_note):
+                note.configure(text="Connect the player and choose its music folder to list games and e-books.")
+            return
+        if self._player_content_loading:
+            return
+        self._player_content_loading = True
+        for note in (self.games_note, self.books_note):
+            note.configure(text="Reading games and e-books on the player…")
+
+        def work() -> None:
+            from . import pbg, player_content
+            try:
+                index = player_content.scan_content(device)
+                logos = {}
+                for game in index.games:
+                    try:
+                        image = pbg.logo_image((device / game.relative.lstrip("/")).read_bytes()) if game.cart else None
+                    except (pbg.CartError, OSError):
+                        image = None
+                    logos[game.relative] = image
+                result: Any = (index, logos)
+            except Exception as exc:
+                result = exc
+            self.ui_queue.put(("ui_callback", (self._show_player_content, (result,))))
+
+        threading.Thread(target=work, name="player-content-list", daemon=True).start()
+
+    def _show_player_content(self, result: Any) -> None:
+        self._player_content_loading = False
+        self.games_tree.delete(*self.games_tree.get_children())
+        self.books_tree.delete(*self.books_tree.get_children())
+        if isinstance(result, Exception):
+            for note in (self.games_note, self.books_note):
+                note.configure(text=f"Could not read the player: {result}")
+            return
+        index, logos = result
+        self.player_content = index
+        self._game_logos = []
+        for game in index.games:
+            image = logos.get(game.relative)
+            photo = ImageTk.PhotoImage(image) if image is not None else ""
+            if photo:
+                self._game_logos.append(photo)
+            cart = game.cart
+            status = game.error or "; ".join(game.notes) or ("Built in" if game.builtin else "Ready")
+            self.games_tree.insert("", "end", iid=game.relative, text=f"  {game.name}", image=photo,
+                                   tags=("problem",) if game.error or game.notes else (),
+                                   values=(cart.author if cart else "", cart.version if cart else "", game.relative,
+                                           status))
+        user_games = sum(not g.builtin for g in index.games)
+        self.games_note.configure(text=f"{user_games} game(s) on the player, {len(index.games) - user_games} built in. "
+                                       + " ".join(index.warnings), fg=C["warn"] if index.warnings else C["muted"])
+        for entry in index.books:
+            book = entry.book
+            status = entry.error or ("; ".join(book.problems) if book and book.problems else
+                                     "; ".join(book.warnings) if book and book.warnings else "Readable")
+            series = f"{book.series} {book.series_index}".strip() if book else ""
+            self.books_tree.insert("", "end", iid=entry.relative, tags=("problem",) if entry.error or (
+                book and book.problems) else (), values=(
+                (book.title if book else "") or Path(entry.relative).stem, ", ".join(book.authors) if book else "",
+                series, book.format if book else Path(entry.relative).suffix[1:].upper(), status, entry.relative))
+        self.books_note.configure(text=f"{len(index.books)} e-book(s) on the player. Reading positions stay on the "
+                                       "player; moving or renaming a book there resets its place.")
+
+    def open_add_content(self, paths: Optional[list[Path]] = None, kind: str = "") -> None:
+        from .content_dialog import AddContentDialog
+        device = self._player_root()
+        if device is None:
+            messagebox.showinfo(APP_NAME, "Connect the player and choose its Music folder first (Music folder… in "
+                                "the sidebar). The player root must contain .rockbox.", parent=self.root)
+            return
+        previous = getattr(self, "_add_content_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            if paths:
+                previous.add_paths(paths)
+            return
+        if not paths and kind:
+            types = {"game": [("PodBox games", "*.pbg")],
+                     "book": [("E-books", " ".join("*" + e for e in (".epub", ".fb2", ".mobi", ".azw3", ".azw",
+                                                                      ".prc", ".pdb")))]}[kind]
+            names = filedialog.askopenfilenames(parent=self.root, title="Choose files to add to the player",
+                                                filetypes=types + [("All files", "*")])
+            if not names:
+                return
+            paths = [Path(n) for n in names]
+
+        def done() -> None:
+            self.refresh_player()
+            self.player_content = None
+            if self.player_tab in ("games", "books"):
+                self.refresh_player_content()
+
+        self._add_content_dialog = AddContentDialog(self, device, paths, backups=local_app_dir() / "player-content-backups",
+                                                    on_done=done)
+
+    def open_game_catalog(self) -> None:
+        from .content_dialog import GameCatalogDialog
+        if self._player_root() is None:
+            self.open_add_content()
+            return
+        self._game_catalog = GameCatalogDialog(self, local_app_dir() / "game-downloads",
+                                               lambda paths: self.open_add_content(paths))
+
+    def _selected_content(self, kind: str) -> list[str]:
+        tree = self.games_tree if kind == "games" else self.books_tree
+        return [iid for iid in tree.selection() if not iid.casefold().startswith("/.rockbox/")]
+
+    def _run_player_task(self, text: str, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
+        if not self.operation_lock.acquire(blocking=False):
+            self.toast.show("Wait for the current operation to finish.", "warn")
+            return
+        self._set_busy("player_content", text)
+        self.cancel_btn.state(["disabled"])
+
+        def worker() -> None:
+            try:
+                result = work()
+            except Exception as exc:
+                result = exc
+            self.ui_queue.put(("ui_callback", (finish, (result,))))
+
+        def finish(result: Any) -> None:
+            self.operation_lock.release()
+            self._end_busy("Ready")
+            done(result)
+
+        threading.Thread(target=worker, name="player-task", daemon=True).start()
+
+    def remove_selected_content(self, kind: str) -> None:
+        from . import player_content
+        device, relatives = self._player_root(), self._selected_content(kind)
+        if device is None or not relatives:
+            self.toast.show("Select games or e-books on the player first (built-in games cannot be removed).", "warn")
+            return
+        backups = local_app_dir() / "player-content-backups"
+        noun = "game" if kind == "games" else "e-book"
+        if not messagebox.askyesno(APP_NAME, f"Remove {len(relatives)} {noun}(s) from the player?\n\nEach file is "
+                                   f"first copied to a verified local backup in\n{backups}\nand can be copied back "
+                                   "later. Saved games, scores and reading positions on the player are not changed.",
+                                   parent=self.root):
+            return
+
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                messagebox.showerror(APP_NAME, str(result), parent=self.root)
+                return
+            self.log_app(f"Removed {len(relatives)} {noun}(s) from the player; backup: {result}")
+            self.toast.show(f"Removed {len(relatives)} {noun}(s). Backup kept on this computer.", "ok")
+            self.refresh_player_content()
+
+        self._run_player_task(f"Backing up and removing {noun}s…",
+                              lambda: player_content.remove_content(device, relatives, backups), done)
+
+    def backup_selected_saves(self) -> None:
+        from . import player_content
+        device = self._player_root()
+        index = self.player_content
+        selected = set(self.games_tree.selection())
+        ids = sorted({g.cart.cart_id for g in (index.games if index else []) if g.cart and
+                      (g.relative in selected or not selected)})
+        if device is None or not ids:
+            self.toast.show("No games with saves were found.", "warn")
+            return
+
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                messagebox.showerror(APP_NAME, str(result), parent=self.root)
+                return
+            folder, count = result
+            self.log_app(f"Backed up {count} game save file(s) to {folder}")
+            messagebox.showinfo(APP_NAME, f"Backed up {count} save, score, option and data file(s) for {len(ids)} "
+                                f"game(s) to:\n{folder}", parent=self.root)
+            open_in_file_manager(folder)
+
+        self._run_player_task("Backing up game saves…", lambda: player_content.backup_game_saves(
+            device, ids, local_app_dir() / "player-content-backups"), done)
 
     def refresh_player(self) -> None:
         """Read the connected player's fixed paths in the background; never walks the music."""
@@ -933,7 +1200,13 @@ class ArtworkApp:
     def _show_player_status(self, result: dict[str, Any]) -> None:
         self._player_refreshing = False
         self.player_refresh_btn.state(["!disabled"])
+        previous = (self.player_status or {}).get("status") or {}
         self.player_status = result
+        current = result.get("status") or {}
+        if previous.get("root") != current.get("root"):
+            self.player_content = None
+            if self.player_tab in ("games", "books"):
+                self.refresh_player_content()
         status = result.get("status")
         self.player_warning.pack_forget()
         if not status:
@@ -3692,7 +3965,8 @@ class ArtworkApp:
         self.toast.show(text, "ok" if not failed else "warn", ms=5000)
 
     def on_close(self) -> None:
-        if self._busy_kind in ("rockbox_database", "media", "podbox_tools", "eq_refit", "listening_activity"):
+        if self._busy_kind in ("rockbox_database", "media", "podbox_tools", "eq_refit", "listening_activity",
+                               "player_content"):
             messagebox.showinfo(APP_NAME, "Wait for the database, media, preparation or listening operation to finish before quitting. Cancellable operations can be stopped in their dialog.")
             return
         if self.operation_lock.locked():

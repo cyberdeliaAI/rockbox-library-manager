@@ -60,6 +60,12 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   updates, media preparation, EQ presets, listening history and audio integrity.
   Choose **PodBox preparation… → Inspect player** to see the firmware target,
   library layout, presence of database and artwork-cache files, and sound-index record count.
+- Use **Player → Add to player…** (or drop files on the Player page) to add
+  albums, PodBox games (`.pbg`) and e-books after a review: FAT-safe names,
+  no overwrites, free-space check and verified copies. **Games** shows every
+  cart with its logo, backs up saves and fetches verified games from
+  cyberdeliaAI/podbox-games; **E-books** flags DRM-locked books. See
+  [player content](docs/player-content.md).
 - Use **Player → PodBox preparation…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete

@@ -74,11 +74,20 @@ def install_route() -> str:
 def download(version: str, asset: dict, folder: Path, *, progress: Progress = lambda *_: None,
              cancel: Optional[threading.Event] = None, session_factory=requests.Session) -> Path:
     """Stream the release asset to ``folder``; keep it only if size and SHA-256 match."""
+    if not re.fullmatch(r"[0-9a-f]{64}", str(asset.get("sha256", ""))):
+        raise UpdateError("The release does not describe a verifiable download.")
+    return fetch_verified(updates.download_url(version, asset["name"]), asset, folder, progress=progress,
+                          cancel=cancel, session_factory=session_factory)
+
+
+def fetch_verified(url: str, asset: dict, folder: Path, *, progress: Progress = lambda *_: None,
+                   cancel: Optional[threading.Event] = None, session_factory=requests.Session,
+                   max_bytes: int = updates.MAX_DOWNLOAD) -> Path:
+    """Download a GitHub release asset from a fixed URL; keep it only if size and SHA-256 match."""
     cancel = cancel or threading.Event()
     name, size, expected = asset["name"], int(asset["size"]), str(asset["sha256"])
-    if not 0 < size <= updates.MAX_DOWNLOAD or not re.fullmatch(r"[0-9a-f]{64}", expected):
+    if not 0 < size <= max_bytes or not re.fullmatch(r"[0-9a-f]{64}", expected) or Path(name).name != name:
         raise UpdateError("The release does not describe a verifiable download.")
-    url = updates.download_url(version, name)
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     final, partial = folder / name, folder / f".{name}.part"

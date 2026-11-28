@@ -39,6 +39,15 @@
   **Player** menu. Add **Help** with a welcome guide (shown once on a first start
   without a music folder), keyboard shortcuts, the user guide, issue reporting
   and the log folder.
+- Add **Add to player…** for albums, PodBox games and e-books: reviewed placement
+  in `/Music/<Album artist>/<Album>`, `/Games` and `/Books/<Author>`, FAT-safe
+  names and path lengths, case-insensitive collision checks (never overwriting),
+  free-space checks, hidden verified copies with a recovery journal, and game
+  updates by save id with a backup of the previous cart.
+- List games (with logos, save-id and compatibility checks) and e-books (DRM and
+  format checks) on the player; back up game saves; remove games and e-books
+  into verified local backups; fetch SHA-256-verified games from
+  cyberdeliaAI/podbox-games for review.
 
 ## 1.6.0-beta.1
 
