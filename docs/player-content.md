@@ -90,6 +90,71 @@ Local backups of replaced and removed files are kept in the application's data
 folder under `player-content-backups`; downloaded games under `game-downloads`.
 Backups are never deleted automatically.
 
+## Playlists
+
+PodBox keeps saved playlists in `/Playlists`. Its reader treats `#` lines as
+comments, keeps absolute paths, maps a Windows drive letter to the player and
+resolves relative paths from the playlist's folder; `.m3u8` (or a UTF-8 BOM)
+means UTF-8.
+
+**Add to player** accepts `.m3u` and `.m3u8` files from this computer. Relative
+paths, absolute paths, `file://` URLs and legacy Windows (cp1252) `.m3u` files are
+read; streams and missing files are listed and left out. Only the listed tracks
+are copied, into their album folders, and the playlist is written as
+`/Playlists/<Name>.m3u8` with absolute `/Music/…` paths and `#EXTINF` lines.
+
+The **Playlists** tab lists `/Playlists` with the number of tracks, any entries
+that do not exist on the player (checked the way PodBox resolves them) and
+whether Sync keeps the playlist up to date. **Remove…** moves a playlist to a
+verified local backup; its tracks stay.
+
+## Sync with player
+
+**Player → Sync…** keeps a selection from a music library on this computer on
+the player:
+
+1. Choose the library folder (it must not be on the player) and tick artists,
+   albums and playlists, or **Sync all music in the library**. The selection and
+   library are remembered on the player.
+2. **Review changes** lists what will be added, updated and removed, what is
+   kept and why, the total size and whether it fits. **Sync now** stays disabled
+   until a review fits.
+3. Sync copies through hidden verified files, removes first (so freed space
+   counts), then copies tracks, then playlists.
+
+Rules that keep your player safe:
+
+* A manifest in `/.rockbox/rockbox-library-manager-sync.json` records each file
+  Sync copied, with its source and the player file's size and time afterwards.
+  Files that Sync did not copy are never changed or removed; when such a file is
+  in the way, it is kept and reported.
+* A copied file is **updated** only when its source changed and the player copy
+  is unchanged. If both changed, the player copy is kept.
+* **Removing** is off by default. When on, it removes only unchanged copies whose
+  source still exists on this computer (deselected). A copy whose source was
+  deleted on this computer stays on the player. If more than half of the copied
+  files are missing from the library, it is treated as unavailable and nothing
+  is removed.
+* Names are compared the way FAT does (ignoring case) and in one Unicode form,
+  so `Sigur Rós` written by macOS (decomposed) and by tags (precomposed) is the
+  same name; a file already at a destination is checked again right before a
+  copy is renamed into place.
+* "Unchanged on the player" means the recorded size and time; when only the
+  time differs (FAT stores local time, which Windows shifts at daylight-saving
+  changes) the recorded SHA-256 decides, and the new time is recorded.
+* Before each copy is renamed into place, its SHA-256 is appended to a sync log
+  on the player, and the result after renaming; an interrupted sync adopts a
+  copy only when its bytes match. **Stop after this file** keeps completed work.
+* Removals are checked again at sync time: a copy whose source disappeared after
+  the review is kept. Playlists are written last and list only tracks that are
+  this library's copies on the player. Album folders are cached by their file names, sizes and times,
+  so later reviews do not read every tag again.
+
+Sync places albums like **Add to player** (`/Music/<Album artist>/<Album>`, disc
+folders kept) and writes generated playlists to `/Playlists`. It does not convert
+audio, merge playlists edited on the player (an edited player playlist is kept)
+or copy play counts back.
+
 ## People pictures
 
 PodBox shows a picture for featured (guest) artists, for each artist of a shared

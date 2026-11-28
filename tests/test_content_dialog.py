@@ -28,7 +28,7 @@ class ContentDialogTests(unittest.TestCase):
         self.album = local / "Album"
 
     def cleanup(self):
-        for name in ("_add_content_dialog", "_game_catalog", "_people_dialog"):
+        for name in ("_add_content_dialog", "_game_catalog", "_people_dialog", "_sync_dialog"):
             dialog = getattr(self.app, name, None)
             if dialog is not None:
                 self.wait(lambda: not dialog.running)
@@ -106,6 +106,39 @@ class ContentDialogTests(unittest.TestCase):
             self.wait(lambda: not dialog.running)
         self.assertEqual(fetch.call_args.args[1], ["Ann Vey"])
         self.assertFalse(self.app.operation_lock.locked())
+
+    def test_sync_selects_reviews_and_copies_and_lists_the_synced_playlist(self):
+        library = self.base / "Library"
+        tagged(library / "Band/Record/01.flac", artist="Band", albumartist="Band", album="Record", title="One")
+        tagged(library / "Band/Live/01.flac", artist="Band", albumartist="Band", album="Live", title="Live one")
+        (library / "Mix.m3u8").write_text("Band/Live/01.flac\n", encoding="utf-8")
+        self.app.config["sync_source"] = str(library)
+        self.app.open_sync()
+        dialog = self.app._sync_dialog
+        self.wait(lambda: not dialog.running)
+        self.assertEqual(dialog.music_tree.get_children(), ("artist:Band",))
+        self.assertFalse(dialog.sync_btn.instate(["!disabled"]))
+        dialog.toggle(dialog.music_tree, "album:Band/Record")
+        dialog.toggle(dialog.playlist_tree, "playlist:Mix.m3u8")
+        self.assertTrue(dialog.music_tree.item("album:Band/Record", "text").startswith(dialog.ON))
+        self.assertTrue(dialog.music_tree.item("artist:Band", "text").startswith("◩"))
+        dialog.review_btn.invoke()
+        self.wait(lambda: not dialog.running)
+        players = {dialog.changes.set(i, "player") for i in dialog.changes.get_children()}
+        self.assertEqual(players, {"/Music/Band/Record/01.flac", "/Music/Band/Live/01.flac", "/Playlists/Mix.m3u8"})
+        self.assertIn("3 to add", dialog.summary.cget("text"))
+        with patch("rockbox_manager.content_dialog.messagebox.askyesno", return_value=True):
+            dialog.sync_btn.invoke()
+            self.wait(lambda: not dialog.running)
+        self.assertIn("Synced: 3 added", dialog.summary.cget("text"))
+        self.assertTrue((self.device / "Playlists/Mix.m3u8").is_file())
+        self.assertFalse(self.app.operation_lock.locked())
+        self.app.player_tabs.set("playlists", notify=True)
+        self.wait(lambda: not self.app._player_content_loading)
+        self.wait(lambda: not self.app._player_content_loading)
+        row = self.app.playlists_tree.item("/Playlists/Mix.m3u8", "values")
+        self.assertEqual((str(row[1]), str(row[2])), ("1", "0"))
+        self.assertIn("kept up to date by Sync", row[3])
 
     def test_catalogue_downloads_are_reviewed_before_copying(self):
         asset = {"name": "cave.pbg", "size": self.game.stat().st_size, "sha256": "0" * 64}

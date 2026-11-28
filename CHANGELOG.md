@@ -48,6 +48,15 @@
   format checks) on the player; back up game saves; remove games and e-books
   into verified local backups; fetch SHA-256-verified games from
   cyberdeliaAI/podbox-games for review.
+- Add **Sync with player**: choose artists, albums and playlists from a library on
+  this computer, review additions, updates, optional removals and kept files with
+  a size check, and sync through verified hidden copies. A manifest and an
+  append-only log on the player record what was copied; files the app did not
+  copy, copies changed on the player and copies whose source is gone are kept,
+  and nothing is removed when the library looks unavailable.
+- Read `.m3u`/`.m3u8` playlists from this computer in **Add to player** (tracks to
+  their album folders, the playlist to `/Playlists` as `.m3u8`), and list
+  `/Playlists` on the player with missing-track checks and backed-up removal.
 - Add **People pictures…**: list featured artists, shared album artists and
   authors PodBox shows a picture for, matched with PodBox's name rules, and
   fetch missing ones into `/Artwork/People` through the existing artist-artwork

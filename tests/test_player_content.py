@@ -195,6 +195,23 @@ class PlayerContentTests(unittest.TestCase):
         self.assertFalse((saved / f".rockbox/games/saves/{cart_id}.sus").exists())
         self.assertTrue((saved / f".rockbox/games/data/{cart_id}/level.json").exists())
 
+    def test_playlists_bring_their_tracks_and_land_in_playlists(self):
+        other = tagged(self.local / "Other/b.flac", artist="Other", albumartist="Other", album="B", title="Bee")
+        mix = self.local / "Road Trip.m3u"
+        mix.write_text(f"Some Folder/02 Two.flac\n{other}\nmissing.flac\n", encoding="utf-8")
+        plan = self.plan(mix)
+        kinds = sorted(item.kind for item in plan.items)
+        self.assertEqual(kinds, ["album", "album", "playlist"])
+        playlist = next(item for item in plan.items if item.kind == "playlist")
+        self.assertEqual(playlist.destinations, ["/Playlists/Road Trip.m3u8"])
+        self.assertIn("1 entries were not found", playlist.notes[0])
+        pc.apply_add(plan, self.backups)
+        text = (self.device / "Playlists/Road Trip.m3u8").read_text(encoding="utf-8")
+        self.assertEqual([line for line in text.splitlines() if not line.startswith("#")],
+                         ["/Music/Ärtist/Album_ Live_/02 Two.flac", "/Music/Other/B/b.flac"])
+        self.assertIn("#EXTINF:", text)
+        self.assertFalse((self.device / "Music/Ärtist/Album_ Live_/01 One.flac").exists(), "only listed tracks")
+
     def test_fat_names(self):
         self.assertEqual(pc.fat_name('AC/DC: "Live" *?', "x"), "AC_DC_ _Live_ __")
         self.assertEqual(pc.fat_name("...", "Fallback"), "Fallback")

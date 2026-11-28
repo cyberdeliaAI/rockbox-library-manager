@@ -61,6 +61,11 @@ and updates to an existing Rockbox database.
   and a recovery journal, backed-up removals, game-save backups and the verified
   cyberdeliaAI/podbox-games catalogue. `pbg.py` / `ebooks.py`: bounded, read-only
   cart and e-book parsers following PodBox's loaders. Never write `.rockbox/library`.
+- `playlists.py` / `sync.py`: playlists on this computer and the player (PodBox path
+  rules, `/Playlists/*.m3u8`) and the reviewed one-way sync with an on-player
+  manifest and append-only log. Never change files the app did not copy; removal
+  is opt-in, keeps changed copies and copies without a source, and stops when the
+  library looks unavailable.
 - `people_art.py`: who PodBox shows a picture for (split album artists, guests,
   authors), PodBox's name matching, and verified writes to `/Artwork/People`.
 - `app_log.py`: private rotating diagnostics log and exception hooks.

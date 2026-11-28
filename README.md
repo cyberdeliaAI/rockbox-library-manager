@@ -66,6 +66,11 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   cart with its logo, backs up saves and fetches verified games from
   cyberdeliaAI/podbox-games; **E-books** flags DRM-locked books. See
   [player content](docs/player-content.md).
+- Use **Player → Sync…** to keep selected artists, albums and playlists from a
+  library on this computer on the player: review additions, updates and
+  (optional) removals first; files the app did not copy are never touched.
+  **Add to player** also takes `.m3u`/`.m3u8` playlists, and the **Playlists**
+  tab checks `/Playlists` for missing tracks.
 - Use **Player → People pictures…** to find featured artists, shared album
   artists and authors without a picture and fetch them into `/Artwork/People`.
 - Use **Player → PodBox preparation…** to build/update or rebuild an

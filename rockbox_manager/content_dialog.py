@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -12,7 +13,7 @@ from . import player_content as pc
 from .common import format_bytes
 from .ui_theme import C
 
-KIND_LABELS = {"album": "Album", "game": "Game", "book": "E-book"}
+KIND_LABELS = {"album": "Album", "game": "Game", "book": "E-book", "playlist": "Playlist"}
 AFTER_COPY = ("Safely eject the player. PodBox adds new music, games and e-books after the USB session. If a game "
               "or e-book does not appear, run Settings → Library → Maintenance → Rebuild File Index on the player.")
 
@@ -100,8 +101,8 @@ class AddContentDialog(_Worker):
         self.stop_btn.pack(side="right", padx=8)
         self.stop_btn.state(["disabled"])
         tk.Label(body, text="Add to player", bg=C["panel"], fg=C["text"], font=app.F.title).pack(anchor="w")
-        tk.Label(body, text="Albums go to /Music/<Album artist>/<Album>, games to /Games and e-books to "
-                            "/Books/<Author>. Every item is checked first; nothing on the player is overwritten. "
+        tk.Label(body, text="Albums go to /Music/<Album artist>/<Album>, games to /Games, e-books to "
+                            "/Books/<Author> and playlists (with their tracks) to /Playlists. Every item is checked first; nothing on the player is overwritten. "
                             "Files are copied under hidden names and verified before they appear. A game with the "
                             "same save id is updated in place and its previous file is backed up.",
                  bg=C["panel"], fg=C["muted"], font=app.F.small, justify="left", anchor="w",
@@ -167,7 +168,7 @@ class AddContentDialog(_Worker):
         names = filedialog.askopenfilenames(parent=self.win, title="Choose audio files, games or e-books",
                                             filetypes=[("Music, games and e-books",
                                                         " ".join("*" + e for e in sorted(
-                                                            pc.AUDIO_EXTENSIONS | {".pbg"} | set(pc.ebooks.BOOK_EXTENSIONS)))),
+                                                            pc.AUDIO_EXTENSIONS | {".pbg", ".m3u", ".m3u8"} | set(pc.ebooks.BOOK_EXTENSIONS)))),
                                                        ("All files", "*")])
         if names:
             self.add_paths([Path(n) for n in names])
@@ -493,3 +494,288 @@ class PeopleDialog(_Worker):
         self.find()
         self.status.configure(text=f"Saved {saved} of {len(result)} pictures. On the player run Settings → Library → "
                                    "Maintenance → Update Art Cache, or PodBox preparation → Prepare artwork cache.")
+
+
+ACTION_LABELS = {"add": "Add", "update": "Update", "remove": "Remove", "conflict": "Kept", "kept": "Kept",
+                 "present": "Present", "keep": "Up to date", "forget": "Forget"}
+
+
+class SyncDialog(_Worker):
+    """Choose music and playlists from a library on this computer and sync them after review."""
+
+    ON, OFF = "☑", "☐"
+
+    def __init__(self, app, device: Path, *, library: str = "", on_done: Callable[[], None] = lambda: None):
+        from . import sync
+        self.sync = sync
+        self.app, self.device, self.on_done = app, Path(device), on_done
+        self.running, self.plan, self.closing = False, None, False
+        self.cancel = threading.Event()
+        remembered, selection, last = sync.remembered(self.device)
+        self.selection = selection
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Sync with player")
+        self.win.geometry("1120x760")
+        self.win.minsize(860, 600)
+        self.win.configure(bg=C["panel"])
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        body = tk.Frame(self.win, bg=C["panel"], padx=18, pady=14)
+        body.pack(fill="both", expand=True)
+        footer = tk.Frame(body, bg=C["panel"])
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.sync_btn = ttk.Button(footer, text="Sync now", style="Accent.TButton", command=self.apply)
+        self.sync_btn.pack(side="left")
+        self.sync_btn.state(["disabled"])
+        self.review_btn = ttk.Button(footer, text="Review changes", command=self.review)
+        self.review_btn.pack(side="left", padx=8)
+        self.recover_btn = ttk.Button(footer, text="Clean up interrupted copy", command=self.recover)
+        if pc.interrupted(self.device):
+            self.recover_btn.pack(side="left")
+        self.close_btn = ttk.Button(footer, text="Close", command=self.close)
+        self.close_btn.pack(side="right")
+        self.stop_btn = ttk.Button(footer, text="Stop after this file", command=self.cancel.set)
+        self.stop_btn.pack(side="right", padx=8)
+        self.stop_btn.state(["disabled"])
+        tk.Label(body, text="Sync with player", bg=C["panel"], fg=C["text"], font=app.F.title).pack(anchor="w")
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "never"
+        tk.Label(body, text="Copies the selected albums and playlists from a library on this computer. Files this app "
+                            "did not copy are never changed. Removing is optional and only removes unchanged copies "
+                            f"whose source is still on this computer. Last sync with this player: {when}.",
+                 bg=C["panel"], fg=C["muted"], font=app.F.small, justify="left", anchor="w",
+                 wraplength=1060).pack(fill="x", pady=(4, 8))
+        row = tk.Frame(body, bg=C["panel"])
+        row.pack(fill="x")
+        tk.Label(row, text="Library on this computer:", bg=C["panel"], fg=C["text"], font=app.F.small).pack(side="left")
+        self.library_var = tk.StringVar(value=remembered or library)
+        self.library_entry = ttk.Entry(row, textvariable=self.library_var)
+        self.library_entry.pack(side="left", fill="x", expand=True, padx=8)
+        self.choose_btn = ttk.Button(row, text="Choose…", command=self.choose)
+        self.choose_btn.pack(side="left")
+        self.load_btn = ttk.Button(row, text="Load", command=self.load)
+        self.load_btn.pack(side="left", padx=(7, 0))
+        options = tk.Frame(body, bg=C["panel"])
+        options.pack(fill="x", pady=(8, 4))
+        self.everything_var = tk.BooleanVar(value=selection.everything)
+        ttk.Checkbutton(options, text="Sync all music in the library", variable=self.everything_var,
+                        command=self.selection_changed).pack(side="left")
+        self.remove_var = tk.BooleanVar(value=selection.remove_unselected)
+        ttk.Checkbutton(options, text="Remove music this app copied that is no longer selected",
+                        variable=self.remove_var, command=self.selection_changed).pack(side="left", padx=(18, 0))
+        panes = tk.Frame(body, bg=C["panel"])
+        panes.pack(fill="both", expand=True)
+        panes.columnconfigure(0, weight=3)
+        panes.columnconfigure(1, weight=2)
+        panes.rowconfigure(0, weight=1)
+        panes.rowconfigure(1, weight=1)
+        self.music_tree = self._tree(panes, "Music (click to select)", 0, 0)
+        self.playlist_tree = self._tree(panes, "Playlists", 0, 1)
+        self.changes = ttk.Treeview(panes, columns=("action", "player", "size", "note"), show="headings",
+                                    style="Health.Treeview", height=8)
+        for column, text, width in (("action", "Change", 90), ("player", "On the player", 420), ("size", "Size", 80),
+                                    ("note", "Note", 360)):
+            self.changes.heading(column, text=text)
+            self.changes.column(column, width=width, stretch=column in ("player", "note"))
+        self.changes.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(10, 0))
+        self.changes.tag_configure("kept", foreground=C["warn"])
+        self.summary = tk.Label(body, text="", bg=C["panel"], fg=C["text"], font=app.F.body_b, anchor="w")
+        self.summary.pack(fill="x", pady=(6, 0))
+        self.status = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=app.F.small, anchor="w",
+                               justify="left", wraplength=1060)
+        self.status.pack(fill="x")
+        if self.library_var.get():
+            self.load()
+        else:
+            self.status.configure(text="Choose the music library on this computer.")
+
+    def _tree(self, parent, heading: str, row: int, column: int) -> ttk.Treeview:
+        tree = ttk.Treeview(parent, show="tree headings", selectmode="browse", style="Health.Treeview", height=10)
+        tree.heading("#0", text=heading)
+        tree.grid(row=row, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+        tree.bind("<Button-1>", lambda event, t=tree: None if "indicator" in t.identify("element", event.x, event.y)
+                  else self.toggle(t, t.identify_row(event.y)))
+        tree.bind("<space>", lambda _e, t=tree: self.toggle(t, t.focus()))
+        return tree
+
+    def busy(self, on: bool) -> None:
+        for widget in (self.choose_btn, self.load_btn, self.review_btn, self.close_btn):
+            widget.state(["disabled"] if on else ["!disabled"])
+        if on:
+            self.sync_btn.state(["disabled"])
+
+    def close(self) -> None:
+        self.closing = True
+        self.cancel.set()
+        if not self.running:
+            self.win.destroy()
+
+    def choose(self) -> None:
+        name = filedialog.askdirectory(parent=self.win, title="Choose the music library on this computer")
+        if name:
+            self.library_var.set(name)
+            self.load()
+
+    def _library(self) -> Optional[Path]:
+        text = self.library_var.get().strip()
+        if not text:
+            self.status.configure(text="Choose the music library on this computer.")
+            return None
+        return Path(text).expanduser()
+
+    def recover(self) -> None:
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                self.status.configure(text=str(result))
+                return
+            self.recover_btn.pack_forget()
+            self.status.configure(text=f"Cleaned up {result} partial file(s). Completed files were kept.")
+        self.start("Removing hidden partial files…", lambda: pc.recover_add(self.device), done, lock=True)
+
+    def load(self) -> None:
+        library = self._library()
+        if library is None:
+            return
+        self.cancel.clear()
+        self.start("Reading the library…", lambda: self.sync.library_contents(library, self.cancel), self.loaded)
+
+    def loaded(self, result: Any) -> None:
+        if self.closing:
+            self.win.destroy()
+            return
+        if isinstance(result, Exception):
+            self.status.configure(text=f"The library could not be read: {result}")
+            return
+        albums, playlists = result
+        self.plan = None  # A review of another library must not be applied to this one.
+        self.sync_btn.state(["disabled"])
+        self.changes.delete(*self.changes.get_children())
+        self.summary.configure(text="")
+        self.music_tree.delete(*self.music_tree.get_children())
+        self.playlist_tree.delete(*self.playlist_tree.get_children())
+        artists: dict[str, str] = {}
+        for relative in albums:
+            parts = relative.split("/") if relative else ["(library folder)"]
+            artist = parts[0]
+            if artist not in artists:
+                artists[artist] = self.music_tree.insert("", "end", iid="artist:" + artist, text=artist, open=False)
+            label = "/".join(parts[1:]) or "(tracks in this folder)"
+            self.music_tree.insert(artists[artist], "end", iid="album:" + relative, text=label)
+        for relative in playlists:
+            self.playlist_tree.insert("", "end", iid="playlist:" + relative, text=relative)
+        self.refresh_marks()
+        self.status.configure(text=f"{len(albums)} album folders and {len(playlists)} playlists. Select what to sync, "
+                                   "then review the changes.")
+
+    def refresh_marks(self) -> None:
+        everything = self.everything_var.get()
+        for artist in self.music_tree.get_children():
+            children = self.music_tree.get_children(artist)
+            chosen = 0
+            for album in children:
+                on = everything or album[6:] in self.selection.albums
+                chosen += on
+                self.music_tree.item(album, text=f"{self.ON if on else self.OFF}  " + self._label(album))
+            mark = self.ON if chosen == len(children) else ("◩" if chosen else self.OFF)
+            self.music_tree.item(artist, text=f"{mark}  {artist[7:]}")
+        for playlist in self.playlist_tree.get_children():
+            on = playlist[9:] in self.selection.playlists
+            self.playlist_tree.item(playlist, text=f"{self.ON if on else self.OFF}  {playlist[9:]}")
+
+    def _label(self, album: str) -> str:
+        relative = album[6:]
+        return "/".join(relative.split("/")[1:]) or "(tracks in this folder)"
+
+    def toggle(self, tree: ttk.Treeview, iid: str) -> Optional[str]:
+        if not iid or self.running:
+            return None
+        if iid.startswith("playlist:"):
+            self.selection.playlists ^= {iid[9:]}
+        elif not self.everything_var.get():
+            albums = [iid[6:]] if iid.startswith("album:") else [c[6:] for c in self.music_tree.get_children(iid)]
+            if all(a in self.selection.albums for a in albums):
+                self.selection.albums -= set(albums)
+            else:
+                self.selection.albums |= set(albums)
+        self.selection_changed()
+        return None
+
+    def selection_changed(self) -> None:
+        self.selection.everything = self.everything_var.get()
+        self.selection.remove_unselected = self.remove_var.get()
+        self.refresh_marks()
+        self.plan = None
+        self.sync_btn.state(["disabled"])
+        self.changes.delete(*self.changes.get_children())
+        self.summary.configure(text="")
+
+    def review(self) -> None:
+        library = self._library()
+        if library is None:
+            return
+        selection = self.sync.Selection(self.selection.everything, set(self.selection.albums),
+                                        set(self.selection.playlists), self.selection.remove_unselected)
+        self.cancel.clear()
+        self.start("Comparing the library with the player…",
+                   lambda: self.sync.plan_sync(self.device, library, selection, cancel=self.cancel,
+                                               progress=self._progress), self.reviewed)
+
+    def _progress(self, text: str) -> None:
+        def show() -> None:
+            if self.alive():
+                self.status.configure(text=text)
+        self.app.ui_queue.put(("ui_callback", (show, ())))
+
+    def reviewed(self, result: Any) -> None:
+        if self.closing:
+            self.win.destroy()
+            return
+        self.changes.delete(*self.changes.get_children())
+        if isinstance(result, Exception):
+            self.plan = None
+            self.summary.configure(text="The changes could not be reviewed.")
+            self.status.configure(text=str(result))
+            return
+        self.plan = result
+        order = {"remove": 0, "update": 1, "add": 2, "conflict": 3, "kept": 4, "present": 5}
+        shown = sorted((a for a in result.actions if a.kind in order), key=lambda a: (order[a.kind], a.player))
+        for index, action in enumerate(shown[:5000]):
+            self.changes.insert("", "end", iid=str(index), tags=("kept",) if action.kind in ("conflict", "kept") else (),
+                                values=(ACTION_LABELS[action.kind], action.player,
+                                        format_bytes(action.size) if action.size else "", action.note))
+        self.summary.configure(text=result.summary(), fg=C["text"] if result.fits else C["warn"])
+        self.status.configure(text=" ".join(result.warnings) or "Review the changes, then sync.")
+        self.sync_btn.state(["!disabled"] if result.changes and result.fits else ["disabled"])
+
+    def apply(self) -> None:
+        plan = self.plan
+        if plan is None or self.running:
+            return
+        removals = len(plan.of("remove"))
+        warning = f"\n\n{removals} file(s) this app copied earlier will be deleted from the player." if removals else ""
+        if not messagebox.askyesno("Sync with player", f"{plan.summary()}{warning}\n\nSync now? Keep the player "
+                                   "connected until it finishes.", parent=self.win):
+            return
+        self.cancel.clear()
+        self.stop_btn.state(["!disabled"])
+        self.start("Syncing… Keep the player connected.",
+                   lambda: self.sync.apply_sync(plan, cancel=self.cancel, progress=self._progress), self.applied,
+                   lock=True)
+
+    def applied(self, result: Any) -> None:
+        self.stop_btn.state(["disabled"])
+        self.plan = None
+        self.sync_btn.state(["disabled"])
+        self.app.config["sync_source"] = self.library_var.get()
+        if isinstance(result, Exception):
+            self.summary.configure(text="The sync stopped.", fg=C["warn"])
+            self.status.configure(text=f"{result} Completed files are recorded; hidden partial files were removed.")
+            self.app.log_app(f"Sync stopped: {result}")
+        else:
+            head = (f"{'Stopped' if result.cancelled else 'Synced'}: {result.added} added, {result.updated} updated, "
+                    f"{result.removed} removed.")
+            self.summary.configure(text=head, fg=C["accent"])
+            self.status.configure(text=AFTER_COPY)
+            self.app.log_app(f"Sync with player: {head}")
+        self.on_done()
+        if self.closing:
+            self.win.destroy()

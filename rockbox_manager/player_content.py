@@ -23,6 +23,7 @@ import re
 import shutil
 import threading
 import time
+import unicodedata
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
@@ -60,6 +61,13 @@ Progress = Callable[[str], None]
 
 class ContentError(RuntimeError):
     pass
+
+
+def name_key(text: str) -> str:
+    """How FAT (and PodBox) compare names: case-insensitive. macOS lists names on FAT
+    and APFS in decomposed Unicode (NFD) while tags are precomposed (NFC), so both
+    are normalised before comparing."""
+    return unicodedata.normalize("NFC", str(text)).casefold()
 
 
 def _skip(name: str, depth: int) -> bool:
@@ -104,6 +112,8 @@ class ContentIndex:
     games: list[GameEntry]
     books: list[BookEntry]
     warnings: list[str]
+    playlists: list = field(default_factory=list)   # playlists.PlayerPlaylist, filled by the GUI listing
+    synced: set = field(default_factory=set)         # casefolded player paths copied by Sync
 
 
 def scan_content(device: Path, *, cancel: Optional[threading.Event] = None,
@@ -204,6 +214,7 @@ class PlanItem:
     notes: list[str] = field(default_factory=list)
     replaces: Optional[str] = None             # a game update replacing this player path
     skipped: list[str] = field(default_factory=list)  # identical files already on the player
+    tracks_from: list["PlanItem"] = field(default_factory=list)  # a playlist's album items
 
     @property
     def ready(self) -> bool:
@@ -232,8 +243,9 @@ class AddPlan:
 
     def summary(self) -> str:
         counts = Counter(item.kind for item in self.ready_items)
-        words = {"album": ("album", "albums"), "game": ("game", "games"), "book": ("e-book", "e-books")}
-        parts = [f"{counts[k]} {words[k][counts[k] != 1]}" for k in ("album", "game", "book") if counts[k]]
+        words = {"album": ("album", "albums"), "game": ("game", "games"), "book": ("e-book", "e-books"),
+                 "playlist": ("playlist", "playlists")}
+        parts = [f"{counts[k]} {words[k][counts[k] != 1]}" for k in ("album", "game", "book", "playlist") if counts[k]]
         blocked = sum(1 for item in self.items if item.problems)
         present = sum(1 for item in self.items if not item.problems and not item.sources)
         from .common import format_bytes
@@ -279,7 +291,9 @@ def classify(paths: list[Path]) -> list[tuple[str, Path, Optional[list[Path]]]]:
                         found.append(("book", Path(root) / name, None))
         elif path.is_file():
             suffix = path.suffix.casefold()
-            if suffix == ".pbg":
+            if suffix in (".m3u", ".m3u8"):
+                found.append(("playlist", path, None))
+            elif suffix == ".pbg":
                 found.append(("game", path, None))
             elif suffix in ebooks.BOOK_EXTENSIONS:
                 found.append(("book", path, None))
@@ -333,7 +347,7 @@ def _album(folder: Path, files: Optional[list[Path]] = None) -> PlanItem:
         item.notes.append(f"{unreadable} track(s) have unreadable tags.")
     if len(artists) > 1:
         item.notes.append("Tracks name different album artists; the most common one is used for the folder.")
-    disc = DISC_FOLDER.fullmatch(folder.name) and not files
+    disc = bool(DISC_FOLDER.fullmatch(folder.name))
     album_folder = folder.parent if disc else folder
     target = PurePosixPath("/Music") / fat_name(artist, fat_name(album_folder.parent.name, "Unknown Artist")) / \
         fat_name(album, fat_name(album_folder.name, "Unknown Album"))
@@ -396,6 +410,44 @@ def _book_item(path: Path) -> PlanItem:
     return item
 
 
+def _playlist_work(reset: bool = False) -> Path:
+    import tempfile
+    root = Path(tempfile.gettempdir()) / f"rlm-playlists-{os.getpid()}"
+    if reset:
+        shutil.rmtree(root, ignore_errors=True)
+    root.mkdir(mode=0o700, exist_ok=True)
+    return root
+
+
+def _playlist_items(path: Path) -> list[PlanItem]:
+    """A playlist from this computer: its tracks (per album folder) plus a PodBox .m3u8 for /Playlists."""
+    import tempfile
+
+    from . import playlists
+    try:
+        playlist = playlists.read_local(path)
+    except (playlists.PlaylistError, OSError) as exc:
+        item = PlanItem("playlist", path.stem, [], [""], 0, problems=[f"Not a readable playlist: {exc}"])
+        return [item]
+    by_folder: dict[Path, list[Path]] = {}
+    for track in playlist.tracks:
+        by_folder.setdefault(track.parent, []).append(track)
+    albums = [_album(folder, sorted(set(tracks))) for folder, tracks in by_folder.items()]
+    players = {source.resolve(): dest for album in albums for source, dest in zip(album.sources, album.destinations)}
+    entries = [(players[t.resolve()], *playlists.track_label(t)) for t in playlist.tracks if t.resolve() in players]
+    work = Path(tempfile.mkdtemp(prefix="playlist-", dir=_playlist_work()))
+    generated = work / (fat_name(playlist.name, "Playlist") + ".m3u8")
+    generated.write_bytes(playlists.render(entries))
+    item = PlanItem("playlist", f"{playlist.name} ({len(entries)} tracks)", [generated],
+                    [f"{playlists.PLAYLIST_DIR}/{generated.name}"], generated.stat().st_size)
+    if playlist.missing:
+        item.notes.append(f"{len(playlist.missing)} entries were not found and are left out.")
+    if not entries:
+        item.problems.append("None of its tracks were found on this computer.")
+    item.tracks_from = albums
+    return albums + [item]
+
+
 def plan_add(device: Path, paths: list[Path], *, index: Optional[ContentIndex] = None,
              cancel: Optional[threading.Event] = None, progress: Progress = lambda _: None) -> AddPlan:
     device = Path(device).resolve(strict=True)
@@ -407,6 +459,7 @@ def plan_add(device: Path, paths: list[Path], *, index: Optional[ContentIndex] =
         if resolved == device or device in resolved.parents:
             raise ContentError(f"{path} is already on the player.")
     index = index or scan_content(device, cancel=cancel)
+    _playlist_work(reset=True)  # Generated playlists of an earlier review are no longer needed.
     device_games = {g.cart.cart_id: g.relative for g in index.games if g.cart}
     items: list[PlanItem] = []
     for kind, path, files in classify(list(paths)):
@@ -417,9 +470,15 @@ def plan_add(device: Path, paths: list[Path], *, index: Optional[ContentIndex] =
             items.append(_album(path, files))
         elif kind == "game":
             items.append(_game_item(path, device_games))
+        elif kind == "playlist":
+            items.extend(_playlist_items(path))
         else:
             items.append(_book_item(path))
     _check_destinations(device, items)
+    for item in items:
+        blocked = [t for t in item.tracks_from if t.problems]
+        if item.kind == "playlist" and blocked:
+            item.problems.append(f"{len(blocked)} of its album folders cannot be copied; fix those first.")
     stamps = {str(s): _stamp(s) for item in items for s in item.sources}
     return AddPlan(device, items, shutil.disk_usage(device).free, stamps)
 
@@ -442,12 +501,12 @@ def _existing(device: Path, relative: str) -> Optional[Path]:
     path = device
     for part in PurePosixPath(relative).parts[1:]:
         try:
-            names = {name.casefold(): name for name in os.listdir(path)}
+            names = {name_key(name): name for name in os.listdir(path)}
         except (FileNotFoundError, NotADirectoryError):
             return None
-        if part.casefold() not in names:
+        if name_key(part) not in names:
             return None
-        path = path / names[part.casefold()]
+        path = path / names[name_key(part)]
     return path
 
 
@@ -472,7 +531,7 @@ def _check_destinations(device: Path, items: list[PlanItem]) -> None:
             if not _host_path_ok(device, relative):
                 item.problems.append(f"The player path for {source.name} is too long for FAT (259 bytes).")
                 continue
-            key = relative.casefold()
+            key = name_key(relative)
             if key in claimed:
                 owner, title, first = claimed[key]
                 if source.stat().st_size == first.stat().st_size and _sha256(source) == _sha256(first):
@@ -579,7 +638,7 @@ def apply_add(plan: AddPlan, backup_root: Path, *, cancel: Optional[threading.Ev
                     os.replace(partial, target)
                     replaced.append(relative)
                 else:
-                    if target.exists():
+                    if target.exists() or _existing(device, relative) is not None:
                         partial.unlink()
                         raise ContentError(f"{relative} appeared on the player during the copy.")
                     os.rename(partial, target)
@@ -674,8 +733,9 @@ def remove_content(device: Path, relatives: list[str], backup_root: Path) -> Pat
         if relative.casefold().startswith("/.rockbox/"):
             raise ContentError("Built-in games and player files cannot be removed here.")
         path = _player_path(device, relative)
-        if path.suffix.casefold() not in {".pbg", *ebooks.BOOK_EXTENSIONS} or path.is_symlink() or not path.is_file():
-            raise ContentError(f"Only games and e-books can be removed here: {relative}")
+        allowed = {".pbg", *ebooks.BOOK_EXTENSIONS, ".m3u", ".m3u8"}
+        if path.suffix.casefold() not in allowed or path.is_symlink() or not path.is_file():
+            raise ContentError(f"Only games, e-books and playlists can be removed here: {relative}")
         paths.append(path)
     backup = _new_backup(backup_root, "removed")
     for path in paths:

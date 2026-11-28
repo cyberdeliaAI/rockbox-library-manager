@@ -853,6 +853,8 @@ class ArtworkApp:
         self.player_add_btn = ttk.Button(header, text="Add to player…", style="Accent.TButton",
                                          command=self.open_add_content)
         self.player_add_btn.pack(side="right", padx=(0, 8))
+        self.player_sync_btn = ttk.Button(header, text="Sync…", command=self.open_sync)
+        self.player_sync_btn.pack(side="right", padx=(0, 8))
         self._register_drop_target(body, lambda event: self.open_add_content(self._dropped_paths(event)))
 
         card = self._settings_card(body, "Connected player", "")
@@ -872,14 +874,15 @@ class ArtworkApp:
         self.player_status: dict[str, Any] = {}
         self._player_refreshing = False
 
-        self.player_tabs = Segmented(body, self.F, [("tools", "Tools"), ("games", "Games"), ("books", "E-books")],
-                                     "tools", command=self.set_player_tab)
+        self.player_tabs = Segmented(body, self.F, [("tools", "Tools"), ("games", "Games"), ("books", "E-books"),
+                                                    ("playlists", "Playlists")], "tools", command=self.set_player_tab)
         self.player_tabs.pack(anchor="w", pady=(16, 0))
         self.player_pages = tk.Frame(body, bg=C["bg"])
         self.player_pages.pack(fill="x", pady=(12, 0))
         tools = tk.Frame(self.player_pages, bg=C["bg"])
         self.player_page_frames = {"tools": tools, "games": self._build_games_page(self.player_pages),
-                                   "books": self._build_books_page(self.player_pages)}
+                                   "books": self._build_books_page(self.player_pages),
+                                   "playlists": self._build_playlists_page(self.player_pages)}
         self.player_tab = "tools"
         tools.pack(fill="x")
         self.player_content: Any = None
@@ -970,6 +973,46 @@ class ArtworkApp:
         self.books_tree.pack(fill="both", expand=True)
         return page
 
+    def _build_playlists_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("Add playlists…", lambda: self.open_add_content(kind="playlist")),
+                              ("Sync…", self.open_sync),
+                              ("Remove…", lambda: self.remove_selected_content("playlists"))):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.playlists_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                       justify="left", wraplength=900)
+        self.playlists_note.pack(fill="x", pady=(0, 6))
+        self.playlists_tree = self._content_tree(page, (("title", "Playlist", 260), ("tracks", "Tracks", 70),
+                                                        ("missing", "Missing", 70), ("status", "Status", 260),
+                                                        ("location", "Location", 240)))
+        self.playlists_tree.pack(fill="both", expand=True)
+        return page
+
+    def open_sync(self) -> None:
+        from .content_dialog import SyncDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_sync_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        music = self._valid_music_root(silent=True)
+        on_player = music is not None and (Path(music).resolve() == device or device in Path(music).resolve().parents)
+        default = self.config.get("sync_source") or ("" if music is None or on_player else str(music))
+
+        def done() -> None:
+            self._persist_basic_config()
+            self.refresh_player()
+            self.player_content = None
+            if self.player_tab in ("games", "books", "playlists"):
+                self.refresh_player_content()
+
+        self._sync_dialog = SyncDialog(self, device, library=default, on_done=done)
+
     def set_player_tab(self, tab: str) -> None:
         self.player_tab = tab
         for key, frame in self.player_page_frames.items():
@@ -977,7 +1020,7 @@ class ArtworkApp:
                 frame.pack(fill="x")
             else:
                 frame.pack_forget()
-        if tab in ("games", "books") and self.player_content is None:
+        if tab in ("games", "books", "playlists") and self.player_content is None:
             self.refresh_player_content()
 
     def _player_root(self) -> Optional[Path]:
@@ -1006,6 +1049,13 @@ class ArtworkApp:
             from . import pbg, player_content
             try:
                 index = player_content.scan_content(device)
+                from . import playlists as playlist_module
+                from . import sync as sync_module
+                index.playlists = playlist_module.list_player_playlists(device)
+                try:
+                    index.synced = {player_content.name_key(p) for p in sync_module.load_manifest(device)["files"]}
+                except sync_module.SyncError:
+                    index.synced = set()
                 logos = {}
                 for game in index.games:
                     try:
@@ -1024,8 +1074,9 @@ class ArtworkApp:
         self._player_content_loading = False
         self.games_tree.delete(*self.games_tree.get_children())
         self.books_tree.delete(*self.books_tree.get_children())
+        self.playlists_tree.delete(*self.playlists_tree.get_children())
         if isinstance(result, Exception):
-            for note in (self.games_note, self.books_note):
+            for note in (self.games_note, self.books_note, self.playlists_note):
                 note.configure(text=f"Could not read the player: {result}")
             return
         index, logos = result
@@ -1062,6 +1113,17 @@ class ArtworkApp:
                 series, book.format if book else Path(entry.relative).suffix[1:].upper(), status, entry.relative))
         self.books_note.configure(text=f"{len(index.books)} e-book(s) on the player. Reading positions stay on the "
                                        "player; moving or renaming a book there resets its place.")
+        self.playlists_tree.delete(*self.playlists_tree.get_children())
+        for playlist in index.playlists:
+            from .player_content import name_key
+            managed = name_key(playlist.relative) in index.synced
+            status = playlist.error or ("Missing tracks" if playlist.missing else "Complete")
+            self.playlists_tree.insert("", "end", iid=playlist.relative, tags=("problem",) if playlist.error or
+                                       playlist.missing else (), values=(
+                Path(playlist.relative).stem, len(playlist.entries), len(playlist.missing),
+                status + (" · kept up to date by Sync" if managed else ""), playlist.relative))
+        self.playlists_note.configure(text=f"{len(index.playlists)} playlist(s) in /Playlists. Tracks are checked the "
+                                           "way PodBox reads the playlist.")
 
     def open_add_content(self, paths: Optional[list[Path]] = None, kind: str = "") -> None:
         from .content_dialog import AddContentDialog
@@ -1077,7 +1139,7 @@ class ArtworkApp:
                 previous.add_paths(paths)
             return
         if not paths and kind:
-            types = {"game": [("PodBox games", "*.pbg")],
+            types = {"game": [("PodBox games", "*.pbg")], "playlist": [("Playlists", "*.m3u8 *.m3u")],
                      "book": [("E-books", " ".join("*" + e for e in (".epub", ".fb2", ".mobi", ".azw3", ".azw",
                                                                       ".prc", ".pdb")))]}[kind]
             names = filedialog.askopenfilenames(parent=self.root, title="Choose files to add to the player",
@@ -1089,7 +1151,7 @@ class ArtworkApp:
         def done() -> None:
             self.refresh_player()
             self.player_content = None
-            if self.player_tab in ("games", "books"):
+            if self.player_tab in ("games", "books", "playlists"):
                 self.refresh_player_content()
 
         self._add_content_dialog = AddContentDialog(self, device, paths, backups=local_app_dir() / "player-content-backups",
@@ -1124,7 +1186,7 @@ class ArtworkApp:
         return Path(index.device)
 
     def _selected_content(self, kind: str) -> list[str]:
-        tree = self.games_tree if kind == "games" else self.books_tree
+        tree = {"games": self.games_tree, "books": self.books_tree, "playlists": self.playlists_tree}[kind]
         return [iid for iid in tree.selection() if not iid.casefold().startswith("/.rockbox/")]
 
     def _run_player_task(self, text: str, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
@@ -1152,10 +1214,11 @@ class ArtworkApp:
         from . import player_content
         device, relatives = self._listed_player(), self._selected_content(kind)
         if device is None or not relatives:
-            self.toast.show("Select games or e-books on the player first (built-in games cannot be removed).", "warn")
+            self.toast.show("Select games, e-books or playlists on the player first (built-in games cannot be "
+                            "removed).", "warn")
             return
         backups = local_app_dir() / "player-content-backups"
-        noun = "game" if kind == "games" else "e-book"
+        noun = {"games": "game", "books": "e-book", "playlists": "playlist"}[kind]
         if not messagebox.askyesno(APP_NAME, f"Remove {len(relatives)} {noun}(s) from the player?\n\nEach file is "
                                    f"first copied to a verified local backup in\n{backups}\nand can be copied back "
                                    "later. Saved games, scores and reading positions on the player are not changed.",
@@ -1233,7 +1296,7 @@ class ArtworkApp:
         current = result.get("status") or {}
         if previous.get("root") != current.get("root"):
             self.player_content = None
-            if self.player_tab in ("games", "books"):
+            if self.player_tab in ("games", "books", "playlists"):
                 self.refresh_player_content()
         status = result.get("status")
         self.player_warning.pack_forget()
@@ -1660,7 +1723,8 @@ class ArtworkApp:
         player_menu = tk.Menu(menubar, tearoff=False)
         player_menu.add_command(label="Player overview", command=lambda: self.set_view("player"))
         player_menu.add_separator()
-        for label, command in (("Add to player…", self.open_add_content), ("People pictures…", self.open_people_pictures),
+        for label, command in (("Add to player…", self.open_add_content), ("Sync with player…", self.open_sync),
+                               ("People pictures…", self.open_people_pictures),
                                ("PodBox preparation…", self.open_podbox_tools),
                                ("Rockbox database…", self.open_rockbox_database),
                                ("Prepare media…", self.open_media_tools), ("EQ Refit…", self.open_eq_refit),
