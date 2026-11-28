@@ -24,7 +24,8 @@ reading positions, bookmarks and game saves stay as the player keeps them.
 | Game (`.pbg`) | `/Games/<Name>.pbg` | Container chunks and CRCs, `PBG1` header, format 1–3 and API 1, name/author/version from `META` |
 | E-book (`.epub .fb2 .mobi .azw3 .azw .prc .pdb`) | `/Books/<Author>/<Title>.<ext>` | Locked (DRM) MOBI/AZW3, unsupported compression, zip64 and other EPUB archive limits, probable EPUB DRM, missing title or author |
 
-Album companions (`folder.jpg`, other images, `.lrc`/`.lrc8`/`.snc` lyrics,
+Disc folders (`CD1`, `Disc 2`) keep their own subfolder under the album, as
+PodBox expects. Album companions (`folder.jpg`, other images, `.lrc`/`.lrc8`/`.snc` lyrics,
 `.cue`, `.md` notes) travel with their album. Audiobooks and podcasts stay under
 `/Music` so the [Rockbox database updater](rockbox-database.md) keeps supporting
 them; PodBox files them by genre (every track's genre must say *audiobook*,
@@ -36,6 +37,8 @@ no trailing dots or spaces, no leading dot) and the player path must stay under
 
 * A **different file** at the destination blocks that item: nothing is
   overwritten.
+* Two items that would write **different** files to the same player path are
+  blocked; byte-identical duplicates within one review are copied once.
 * An **identical file** is reported as *Already on the player*.
 * A **game with the same save id** as one on the player is an update of that
   file. The previous cart is copied to a local backup first; saved games and

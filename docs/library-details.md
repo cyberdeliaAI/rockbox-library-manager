@@ -64,12 +64,15 @@ published is never announced. Installing is always a separate, confirmed step:
 | How this copy was installed | Update button | What happens |
 |---|---|---|
 | Signed Mac app (not Homebrew) | **Download and install…** | Downloads the macOS archive from this repository's fixed release URL (GitHub download hosts only), checks size and SHA-256, extracts it with `ditto`, requires a valid signature from the *same* Developer ID team as the running copy, Gatekeeper approval and the expected version. After you confirm, the app quits; a small helper swaps the bundles (restoring the old one if the swap fails) and reopens it. |
-| Homebrew on macOS | **Update with Homebrew…** | Runs `brew upgrade --cask rockbox-library-manager` and checks that Homebrew installed the new version, then offers a restart. |
+| Homebrew on macOS (the cask's own copy) | **Update with Homebrew…** | After you confirm, the app quits; a helper then runs `brew upgrade --cask rockbox-library-manager` (Homebrew downloads and verifies the update; output goes to `updates/homebrew-update.log`) and reopens the app. |
 | Windows / Linux standalone folder | **Download update…** | Saves the verified archive to your Downloads folder and opens it. Extract it and replace the application folder yourself. |
 | Source checkout | — | Update with Git or pip; use **View release ↗** for the notes. |
 
-Ad-hoc signed Mac builds (pull-request artifacts) are never replaced
-automatically. The app never installs while a library, database or media
+A Mac copy this user cannot replace (not writable, or run from macOS App
+Translocation) gets a verified download instead. The helper records whether
+the swap or Homebrew upgrade succeeded; the next start reports it, and a failed
+swap leaves the previous copy in place. Ad-hoc signed Mac builds (pull-request
+artifacts) are never replaced automatically. The app never installs while a library, database or media
 operation is running, never runs downloaded code before its checks pass, and
 keeps existing settings and backups in their established locations. A failed or
 cancelled download leaves nothing behind; details go to the application log.

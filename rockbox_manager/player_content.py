@@ -40,6 +40,7 @@ MAX_ENTRIES = 200_000
 CARTS_MAX = 64               # apps-ipod/games/arcade/shelf.c
 FAT_MAX_FILE = 4 * 1024**3 - 1
 MAX_PATH_BYTES = 259         # MAX_PATH 260 including the terminator
+PARTIAL_EXAMPLE = ".rlm-0123abcd.part"
 FREE_MARGIN = 64 * 1024**2
 AUDIO_EXTENSIONS = frozenset({
     ".mp3", ".mp2", ".mpa", ".m4a", ".m4b", ".mp4", ".aac", ".alac", ".flac", ".ogg", ".oga", ".opus", ".spx",
@@ -52,6 +53,7 @@ PODCAST_GENRES = {"podcast", "podcasts"}
 GAMES_RELEASE_API = "https://api.github.com/repos/cyberdeliaAI/podbox-games/releases/latest"
 GAMES_DOWNLOAD = "https://github.com/cyberdeliaAI/podbox-games/releases/download/"
 _FAT_BAD = re.compile(r'[\x00-\x1f\x7f:<>*?/|"\\]')
+DISC_FOLDER = re.compile(r"(?i)(?:cd|disc|disk)[ _-]*\d{1,2}")
 
 Progress = Callable[[str], None]
 
@@ -331,8 +333,13 @@ def _album(folder: Path, files: Optional[list[Path]] = None) -> PlanItem:
         item.notes.append(f"{unreadable} track(s) have unreadable tags.")
     if len(artists) > 1:
         item.notes.append("Tracks name different album artists; the most common one is used for the folder.")
-    target = PurePosixPath("/Music") / fat_name(artist, fat_name(folder.parent.name, "Unknown Artist")) / \
-        fat_name(album, fat_name(folder.name, "Unknown Album"))
+    disc = DISC_FOLDER.fullmatch(folder.name) and not files
+    album_folder = folder.parent if disc else folder
+    target = PurePosixPath("/Music") / fat_name(artist, fat_name(album_folder.parent.name, "Unknown Artist")) / \
+        fat_name(album, fat_name(album_folder.name, "Unknown Album"))
+    if disc:
+        target = target / fat_name(folder.name, "Disc")
+        item.title += f" ({folder.name})"
     if any(g.startswith(SPOKEN_GENRES) or g in SPOKEN_EXACT for g in genres):
         item.notes.append("Spoken-word genre: PodBox files it as an audiobook when every track's genre says so.")
     if any(g in PODCAST_GENRES for g in genres):
@@ -444,22 +451,38 @@ def _existing(device: Path, relative: str) -> Optional[Path]:
     return path
 
 
+def _host_path_ok(device: Path, relative: str) -> bool:
+    """FAT's 259-byte player path, and on Windows the full host path including the partial name."""
+    if len(relative.encode("utf-8")) > MAX_PATH_BYTES:
+        return False
+    if os.name == "nt":
+        target = device.joinpath(*PurePosixPath(relative).parts[1:])
+        return len(str(target.parent / PARTIAL_EXAMPLE)) <= 259 and len(str(target)) <= 259
+    return True
+
+
 def _check_destinations(device: Path, items: list[PlanItem]) -> None:
-    claimed: dict[str, str] = {}
+    claimed: dict[str, tuple[int, str, Path]] = {}
     music_ignored = _existing(device, "/Music/database.ignore") is not None
     for item in items:
         keep_sources, keep_destinations = [], []
         for source, relative in zip(item.sources, item.destinations):
             if not relative:
                 continue
-            if len(relative.encode("utf-8")) > MAX_PATH_BYTES:
-                item.problems.append(f"The player path for {source.name} is longer than 259 bytes.")
+            if not _host_path_ok(device, relative):
+                item.problems.append(f"The player path for {source.name} is too long for FAT (259 bytes).")
                 continue
             key = relative.casefold()
-            if key in claimed and claimed[key] != item.title:
-                item.problems.append(f"{relative} is also used by {claimed[key]}.")
+            if key in claimed:
+                owner, title, first = claimed[key]
+                if source.stat().st_size == first.stat().st_size and _sha256(source) == _sha256(first):
+                    item.skipped.append(relative)  # The same bytes are already part of this copy.
+                    item.size -= source.stat().st_size
+                    continue
+                item.problems.append(f"{relative} is also used by {title}" if owner != id(item)
+                                     else f"Two files in {item.title} would both become {relative}.")
                 continue
-            claimed[key] = item.title
+            claimed[key] = (id(item), item.title, source)
             existing = _existing(device, relative)
             if existing is not None and existing.is_file() and existing.stat().st_size == source.stat().st_size \
                     and _sha256(existing) == _sha256(source):
@@ -543,7 +566,7 @@ def apply_add(plan: AddPlan, backup_root: Path, *, cancel: Optional[threading.Ev
                     if not parent.exists():
                         parent.mkdir()
                         created_dirs.append(parent)
-                partial = target.parent / f".rlm-{uuid.uuid4().hex}.part"
+                partial = target.parent / f".rlm-{uuid.uuid4().hex[:8]}.part"
                 journal["partials"].append(_relative(device, partial))
                 _write_journal(device, journal)
                 progress(f"Copying {source.name}")
@@ -631,6 +654,8 @@ def _new_backup(backup_root: Path, kind: str) -> Path:
 
 def _backup_file(device: Path, path: Path, backup: Path) -> Path:
     destination = backup / path.relative_to(device)
+    if destination.exists():
+        raise ContentError(f"A backup of {path.name} already exists in this backup; nothing was replaced.")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(path, destination)
     if _sha256(destination) != _sha256(path):

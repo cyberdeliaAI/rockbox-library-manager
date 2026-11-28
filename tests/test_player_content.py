@@ -94,6 +94,35 @@ class PlayerContentTests(unittest.TestCase):
         self.assertEqual((result.backup / "Games/My Copy.pbg").read_bytes()[:4], b"PBG1")
         self.assertEqual((self.device / "Books/Frank Herbert/DUNE.epub").read_bytes(), b"someone else's file")
 
+    def test_duplicate_sources_and_disc_folders_never_collide_during_the_copy(self):
+        (self.device / "Games").mkdir()
+        original = build(meta_entries=((1, "Cave Run"), (3, "1.0")))
+        (self.device / "Games/Cave Run.pbg").write_bytes(original)
+        copy = self.local / "cave (1).pbg"
+        copy.write_bytes(self.game.read_bytes())
+        other = self.local / "cave v1.3.pbg"
+        other.write_bytes(build(meta_entries=((1, "Cave Run"), (3, "1.3"))))
+        plan = self.plan(self.game, copy, other)
+        self.assertEqual([bool(item.sources) for item in plan.items], [True, False, False])
+        self.assertIn("also used by", plan.items[2].problems[0])
+        result = pc.apply_add(plan, self.backups)
+        self.assertEqual((result.backup / "Games/Cave Run.pbg").read_bytes(), original, "the original is kept")
+        album = self.local / "Double"
+        for disc in ("CD1", "CD2"):
+            tagged(album / disc / "01.flac", artist="Band", albumartist="Band", album="Double", title=disc)
+            (album / disc / "folder.jpg").write_bytes(b"same cover")
+        plan = self.plan(album)
+        self.assertTrue(all(item.ready for item in plan.items))
+        self.assertEqual(sorted(d for item in plan.items for d in item.destinations), [
+            "/Music/Band/Double/CD1/01.flac", "/Music/Band/Double/CD1/folder.jpg",
+            "/Music/Band/Double/CD2/01.flac", "/Music/Band/Double/CD2/folder.jpg"])
+        self.assertEqual(len(pc.apply_add(plan, self.backups).copied), 4)
+        loose = self.local / "Loose"
+        tagged(loose / "a.flac", artist="X", albumartist="X", album="Y", title="1")
+        tagged(loose / "sub" / "a.flac", artist="X", albumartist="X", album="Y", title="2")
+        plan = self.plan(loose)
+        self.assertEqual(sum(not item.ready for item in plan.items), 1, "different bytes, same player path")
+
     def test_builtin_ids_incompatible_carts_and_drm_books_are_blocked(self):
         builtin = self.device / ".rockbox/games"
         builtin.mkdir(parents=True)

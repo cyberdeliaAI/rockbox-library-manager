@@ -32,7 +32,6 @@ import os
 import platform
 import queue
 import re
-import shlex
 import shutil
 import sqlite3
 import sys
@@ -456,6 +455,7 @@ class ArtworkApp:
         self.root.after(800, self._poll_device)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._show_update_result(self._update_result)
+        self._report_install_status()
         if self.auto_updates_var.get():
             self.root.after(1200, self.check_updates)
 
@@ -1029,6 +1029,12 @@ class ArtworkApp:
                 note.configure(text=f"Could not read the player: {result}")
             return
         index, logos = result
+        current = self._player_root()
+        if current is None or Path(index.device).resolve() != current.resolve():
+            self.player_content = None  # The player changed while it was being read; read the current one.
+            if current is not None:
+                self.refresh_player_content()
+            return
         self.player_content = index
         self._game_logos = []
         for game in index.games:
@@ -1110,6 +1116,13 @@ class ArtworkApp:
         self._game_catalog = GameCatalogDialog(self, local_app_dir() / "game-downloads",
                                                lambda paths: self.open_add_content(paths))
 
+    def _listed_player(self) -> Optional[Path]:
+        """The player the Games/E-books lists were read from, only while it is still the current one."""
+        index, current = self.player_content, self._player_root()
+        if index is None or current is None or Path(index.device).resolve() != current.resolve():
+            return None
+        return Path(index.device)
+
     def _selected_content(self, kind: str) -> list[str]:
         tree = self.games_tree if kind == "games" else self.books_tree
         return [iid for iid in tree.selection() if not iid.casefold().startswith("/.rockbox/")]
@@ -1137,7 +1150,7 @@ class ArtworkApp:
 
     def remove_selected_content(self, kind: str) -> None:
         from . import player_content
-        device, relatives = self._player_root(), self._selected_content(kind)
+        device, relatives = self._listed_player(), self._selected_content(kind)
         if device is None or not relatives:
             self.toast.show("Select games or e-books on the player first (built-in games cannot be removed).", "warn")
             return
@@ -1162,7 +1175,7 @@ class ArtworkApp:
 
     def backup_selected_saves(self) -> None:
         from . import player_content
-        device = self._player_root()
+        device = self._listed_player()
         index = self.player_content
         selected = set(self.games_tree.selection())
         ids = sorted({g.cart.cart_id for g in (index.games if index else []) if g.cart and
@@ -2863,6 +2876,18 @@ class ArtworkApp:
         else:
             self.update_notice.pack_forget()
 
+    def _report_install_status(self) -> None:
+        from .self_update import read_install_status
+        status = read_install_status(local_app_dir() / "updates")
+        if not status:
+            return
+        self.log_app(f"Update result: {status}")
+        if status.startswith("failed"):
+            self.root.after(600, lambda: messagebox.showwarning(APP_NAME, f"The update was not installed: "
+                                                                f"{status.split(':', 1)[-1].strip()}.", parent=self.root))
+        else:
+            self.toast.show(f"Update installed: {APP_NAME} {status.split()[-1]}.", "ok", ms=8000)
+
     def show_release_notes(self) -> None:
         result = self._update_result or {}
         notes = str(result.get("notes") or "").strip()
@@ -2900,8 +2925,9 @@ class ArtworkApp:
         prompts = {
             "macos-app": f"Download {APP_NAME} {version} ({size}), verify its SHA-256 digest, Developer ID signature "
                          "and Gatekeeper approval, then offer to replace this copy and restart?",
-            "homebrew": f"Run `brew upgrade --cask rockbox-library-manager` to install {version}? Homebrew "
-                        "downloads and verifies the update itself.",
+            "homebrew": f"Quit and update to {version} with Homebrew? After this window closes, `brew upgrade "
+                        "--cask rockbox-library-manager` runs (Homebrew downloads and verifies the update) and the "
+                        "app reopens. Its output goes to the update log in the application's data folder.",
             "manual": f"Download {APP_NAME} {version} ({size}) to your Downloads folder and verify its SHA-256 "
                       "digest? Extract it and replace this application folder yourself; settings are kept.",
         }
@@ -2924,8 +2950,10 @@ class ArtworkApp:
             try:
                 updates_dir = local_app_dir() / "updates"
                 if route == "homebrew":
-                    self_update.homebrew_upgrade(version)
-                    outcome: Any = ("restart", self_update.running_app_bundle())
+                    if self_update.brew_executable() is None:
+                        raise self_update.UpdateError("Homebrew was not found. Run `brew upgrade --cask "
+                                                      "rockbox-library-manager` in Terminal.")
+                    outcome: Any = ("brew", self_update.running_app_bundle())
                 elif route == "macos-app":
                     archive = self_update.download(version, asset, updates_dir, progress=progress, cancel=cancel)
                     current = self_update.running_app_bundle()
@@ -2958,21 +2986,25 @@ class ArtworkApp:
             self.log_app(f"Verified update download saved: {value}")
             open_in_file_manager(Path(value).parent)
             return
-        self.update_status.configure(text=f"{APP_NAME} {version} is verified and ready to install.", fg=C["accent"])
-        self.log_app(f"Update {version} verified and ready")
+        ready = "will be installed by Homebrew" if kind == "brew" else "is verified and ready to install"
+        self.update_status.configure(text=f"{APP_NAME} {version} {ready}.", fg=C["accent"])
+        self.log_app(f"Update {version} ready ({kind})")
         if self._busy_kind or self.operation_lock.locked():
             messagebox.showinfo(APP_NAME, "The update is ready. Finish the current operation, then choose the "
                                 "update button again to install and restart.", parent=self.root)
             return
-        if not messagebox.askyesno(APP_NAME, f"Install {APP_NAME} {version} and restart now?", parent=self.root):
+        if kind == "swap" and not messagebox.askyesno(APP_NAME, f"Install {APP_NAME} {version} and restart now?",
+                                                      parent=self.root):
             return
         updates_dir = local_app_dir() / "updates"
+        status = updates_dir / self_update.STATUS_FILE
         if kind == "swap":
             current, staged = value
-            script = self_update.swap_script(current, staged, os.getpid())
+            script = self_update.swap_script(current, staged, os.getpid(), status, version)
         else:
             app = value or Path("/Applications") / self_update.APP_BUNDLE
-            script = f"#!/bin/sh\nwhile kill -0 {os.getpid()} 2>/dev/null; do sleep 0.5; done\nopen {shlex.quote(str(app))}\n"
+            script = self_update.homebrew_script(os.getpid(), self_update.brew_executable() or "brew", app, status,
+                                                 updates_dir / "homebrew-update.log", version)
         self_update.launch_after_exit(script, updates_dir)
         app_log.info(f"Restarting to install {version}")
         self.on_close()

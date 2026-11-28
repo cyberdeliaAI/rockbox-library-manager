@@ -187,7 +187,16 @@ class AddContentDialog(_Worker):
         for path in paths:
             if path not in self.paths:
                 self.paths.append(path)
+        if self.running:
+            self._review_pending = True  # Reviewed as soon as the current step finishes.
+            self.status.configure(text="Added items are reviewed when the current step finishes.")
+            return
         self.review()
+
+    def _review_if_pending(self) -> None:
+        if getattr(self, "_review_pending", False) and not self.running:
+            self._review_pending = False
+            self.review()
 
     def review(self) -> None:
         paths = list(self.paths)
@@ -200,6 +209,7 @@ class AddContentDialog(_Worker):
             self.plan = None
             self.summary.configure(text="The items could not be reviewed.")
             self.status.configure(text=str(result))
+            self._review_if_pending()
             return
         self.plan = result
         for index, item in enumerate(result.items):
@@ -220,6 +230,7 @@ class AddContentDialog(_Worker):
         self.status.configure(text="Review the list, then copy. " + " ".join(notes[:4]))
         ready = result.fits and result.size > 0 and not pc.interrupted(self.device)
         self.copy_btn.state(["!disabled"] if ready else ["disabled"])
+        self._review_if_pending()
 
     def copy(self) -> None:
         plan = self.plan
@@ -261,6 +272,7 @@ class AddContentDialog(_Worker):
         if pc.interrupted(self.device):
             self.recover_btn.pack(side="left", padx=8)
         self.on_done()
+        self._review_if_pending()
 
     def recover(self) -> None:
         self.start("Removing hidden partial files…", lambda: pc.recover_add(self.device), self.recovered, lock=True)
@@ -283,6 +295,7 @@ class GameCatalogDialog(_Worker):
         self.running, self.tag, self.games = False, "", []
         self.cancel = threading.Event()
         self.win = tk.Toplevel(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
         self.win.title("Get PodBox games")
         self.win.geometry("560x520")
         self.win.configure(bg=C["panel"])
@@ -322,6 +335,9 @@ class GameCatalogDialog(_Worker):
             self.win.destroy()
 
     def show_catalog(self, result: Any) -> None:
+        if self.cancel.is_set():
+            self.win.destroy()  # Closed while the catalogue was loading.
+            return
         if isinstance(result, Exception):
             self.status.configure(text=f"{result}")
             return
@@ -337,6 +353,7 @@ class GameCatalogDialog(_Worker):
             self.status.configure(text="Select one or more games first.")
             return
         tag, folder = self.tag, self.folder / self.tag
+        self.cancel.clear()
 
         def work() -> list[Path]:
             return [pc.download_game(tag, game, folder, cancel=self.cancel) for game in chosen]
@@ -407,6 +424,7 @@ class PeopleDialog(_Worker):
         self.stop_btn.state(["!disabled"] if on else ["disabled"])
 
     def close(self) -> None:
+        self.closing = True
         self.cancel.set()
         if not self.running:
             self.win.destroy()
@@ -428,6 +446,9 @@ class PeopleDialog(_Worker):
         self.start("Reading tags on the player…", work, self.show_people)
 
     def show_people(self, result: Any) -> None:
+        if getattr(self, "closing", False):
+            self.win.destroy()
+            return
         if isinstance(result, Exception):
             self.status.configure(text=str(result))
             return
@@ -461,6 +482,9 @@ class PeopleDialog(_Worker):
         self.start(f"Fetching pictures for {len(names)} people…", work, self.fetched, lock=True)
 
     def fetched(self, result: Any) -> None:
+        if getattr(self, "closing", False):
+            self.win.destroy()
+            return
         if isinstance(result, Exception):
             self.status.configure(text=f"Stopped: {result}")
             return

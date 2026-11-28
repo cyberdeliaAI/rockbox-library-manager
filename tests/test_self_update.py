@@ -1,6 +1,5 @@
 """Verified update downloads, Mac staging checks and the explicit install flow; no network."""
 import hashlib
-import json
 import plistlib
 import shlex
 import subprocess
@@ -131,28 +130,45 @@ class MacStagingTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(su.UpdateError, message):
                 self.stage()
 
-    def test_swap_script_quotes_paths_waits_and_rolls_back(self):
-        current = Path("/Applications/It's \"odd\".app")
-        script = su.swap_script(current, Path("/tmp/stage dir/new.app"), 4242)
-        self.assertIn("kill -0 4242", script)
-        self.assertIn(shlex.quote(str(current)), script)
-        self.assertIn("else mv", script)
-        if sys.platform != "win32":
-            completed = subprocess.run(["/bin/sh", "-n"], input=script, text=True)
-            self.assertEqual(completed.returncode, 0)
+    def test_helper_scripts_quote_paths_wait_report_and_roll_back(self):
+        current, status = Path("/Applications/It's \"odd\".app"), Path("/tmp/st dir/install-status.txt")
+        swap = su.swap_script(current, Path("/tmp/stage dir/new.app"), 4242, status, "2.0.0")
+        brew = su.homebrew_script(4242, "/opt/homebrew/bin/brew", current, status, Path("/tmp/l og.txt"), "2.0.0")
+        for script in (swap, brew):
+            self.assertIn("kill -0 4242", script)
+            self.assertIn(shlex.quote(str(current)), script)
+            self.assertIn(shlex.quote(str(status)), script)
+            if sys.platform != "win32":
+                self.assertEqual(subprocess.run(["/bin/sh", "-n"], input=script, text=True).returncode, 0)
+        self.assertIn("else mv", swap)
+        self.assertIn("upgrade --cask cyberdeliaAI/apps/rockbox-library-manager", brew)
 
-    def test_homebrew_upgrade_must_install_the_released_version(self):
-        def brew(installed):
-            def run(args, **kwargs):
-                out = json.dumps({"casks": [{"installed": installed}]}) if "info" in args else ""
-                return subprocess.CompletedProcess(args, 0, out, "")
-            return run
-        with patch.object(su, "brew_executable", return_value="/opt/homebrew/bin/brew"):
-            su.homebrew_upgrade("2.0.0", run=brew("2.0.0"))
-            with self.assertRaisesRegex(su.UpdateError, "did not install 2.0.0"):
-                su.homebrew_upgrade("2.0.0", run=brew("1.6.0"))
-        with patch.object(su, "brew_executable", return_value=None), self.assertRaisesRegex(su.UpdateError, "not found"):
-            su.homebrew_upgrade("2.0.0")
+    def test_swap_script_reports_a_failed_replacement_and_keeps_the_old_app(self):
+        if sys.platform == "win32":
+            self.skipTest("POSIX helper")
+        apps = self.base / "Apps"
+        apps.mkdir()
+        current, staged = apps / "Old.app", self.base / "stage/New.app"
+        current.mkdir()
+        (current / "marker").write_text("old")
+        staged.mkdir(parents=True)
+        (staged / "marker").write_text("new")
+        status = self.base / "status.txt"
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "open").write_text("#!/bin/sh\nexit 0\n")
+        (bin_dir / "open").chmod(0o755)
+        env = {"PATH": f"{bin_dir}:/bin:/usr/bin"}
+        script = su.swap_script(current, staged, 999999, status, "2.0.0")
+        self.assertEqual(subprocess.run(["/bin/sh", "-c", script], env=env).returncode, 0)
+        self.assertEqual(((current / "marker").read_text(), status.read_text()), ("new", "installed 2.0.0"))
+        (self.base / "stage/New.app").mkdir(parents=True)
+        apps.chmod(0o555)
+        self.addCleanup(apps.chmod, 0o755)
+        subprocess.run(["/bin/sh", "-c", su.swap_script(current, staged, 999999, self.base / su.STATUS_FILE)], env=env)
+        self.assertEqual((current / "marker").read_text(), "new", "old copy untouched")
+        self.assertTrue(su.read_install_status(self.base).startswith("failed"))
+        self.assertIsNone(su.read_install_status(self.base), "reported once")
 
     def test_routes(self):
         self.assertEqual(su.install_route(), "source")
@@ -162,8 +178,14 @@ class MacStagingTests(unittest.TestCase):
                 patch.object(su, "running_app_bundle", return_value=self.current):
             with patch.object(su, "homebrew_cask_dir", return_value=None):
                 self.assertEqual(su.install_route(), "macos-app")
+                with patch.object(su.os, "access", return_value=False):
+                    self.assertEqual(su.install_route(), "manual", "not writable")
             with patch.object(su, "homebrew_cask_dir", return_value=self.base):
-                self.assertEqual(su.install_route(), "homebrew")
+                self.assertEqual(su.install_route(), "macos-app", "a cask exists, but this is another copy")
+                with patch.object(su, "is_homebrew_copy", return_value=True):
+                    self.assertEqual(su.install_route(), "homebrew")
+        translocated = Path("/private/var/folders/x/AppTranslocation/ABC/d/Rockbox Library Manager.app")
+        self.assertFalse(su.swappable(translocated))
 
 
 class UpdateDialogTests(unittest.TestCase):

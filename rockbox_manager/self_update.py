@@ -17,7 +17,6 @@ explicit step:
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import plistlib
 import re
@@ -63,12 +62,43 @@ def homebrew_cask_dir() -> Optional[Path]:
     return None
 
 
+def is_homebrew_copy(app: Path) -> bool:
+    """The running bundle is the one Homebrew's cask installed, not another copy."""
+    if homebrew_cask_dir() is None:
+        return False
+    targets = {(Path(folder) / APP_BUNDLE).resolve() for folder in ("/Applications", Path.home() / "Applications")}
+    return app.resolve() in targets
+
+
+def swappable(app: Path) -> bool:
+    """A translocated or non-writable bundle cannot be replaced by this user."""
+    return ("/AppTranslocation/" not in str(app) and os.access(app.parent, os.W_OK)
+            and os.access(app, os.W_OK))
+
+
 def install_route() -> str:
     if not getattr(sys, "frozen", False):
         return "source"
-    if sys.platform == "darwin" and running_app_bundle() is not None:
-        return "homebrew" if homebrew_cask_dir() is not None else "macos-app"
+    app = running_app_bundle() if sys.platform == "darwin" else None
+    if app is not None:
+        if is_homebrew_copy(app):
+            return "homebrew"
+        return "macos-app" if swappable(app) else "manual"
     return "manual"
+
+
+STATUS_FILE = "install-status.txt"
+
+
+def read_install_status(folder: Path) -> Optional[str]:
+    """The result a post-exit helper left for this launch, read once."""
+    path = Path(folder) / STATUS_FILE
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")[:500].strip()
+        path.unlink()
+    except OSError:
+        return None
+    return text or None
 
 
 def download(version: str, asset: dict, folder: Path, *, progress: Progress = lambda *_: None,
@@ -177,12 +207,28 @@ def stage_macos(archive: Path, stage: Path, version: str, current: Path, run: Ru
     return app
 
 
-def swap_script(current: Path, staged: Path, pid: int) -> str:
-    """A POSIX shell helper: wait for this process, swap bundles, roll back on failure, reopen."""
-    c, s, b = (shlex.quote(str(p)) for p in (current, staged, current.with_name(current.name + ".previous")))
-    return (f"#!/bin/sh\nwhile kill -0 {int(pid)} 2>/dev/null; do sleep 0.5; done\n"
-            f"rm -rf {b}\nmv {c} {b} || {{ open {c}; exit 1; }}\n"
-            f"if mv {s} {c}; then rm -rf {b}; else mv {b} {c}; fi\nopen {c}\n")
+def _wait(pid: int) -> str:
+    return f"#!/bin/sh\nwhile kill -0 {int(pid)} 2>/dev/null; do sleep 0.5; done\n"
+
+
+def swap_script(current: Path, staged: Path, pid: int, status: Path, version: str = "") -> str:
+    """A POSIX shell helper: wait for this process, swap bundles, roll back on failure, report, reopen."""
+    c, s, b, f = (shlex.quote(str(p)) for p in (current, staged, current.with_name(current.name + ".previous"),
+                                                status))
+    ok, failed = (shlex.quote(text) for text in (f"installed {version}".strip(),
+                                                 "failed: this copy could not be replaced; nothing was changed"))
+    return (_wait(pid) + f"rm -rf {b}\n"
+            f"if ! mv {c} {b}; then printf %s {failed} > {f}; open {c}; exit 1; fi\n"
+            f"if mv {s} {c}; then rm -rf {b}; printf %s {ok} > {f}; else mv {b} {c}; printf %s {failed} > {f}; fi\n"
+            f"open {c}\n")
+
+
+def homebrew_script(pid: int, brew: str, app: Path, status: Path, log: Path, version: str) -> str:
+    """Upgrade through Homebrew only after this process has exited, then reopen and report."""
+    b, a, f, lg, cask = (shlex.quote(str(x)) for x in (brew, app, status, log, CASK))
+    ok, failed = (shlex.quote(text) for text in (f"homebrew {version}", "failed: brew upgrade did not finish; see the update log"))
+    return (_wait(pid) + f"if {b} upgrade --cask {cask} >> {lg} 2>&1; then printf %s {ok} > {f}; "
+            f"else printf %s {failed} > {f}; fi\nopen {a}\n")
 
 
 def launch_after_exit(script: str, folder: Path, popen=subprocess.Popen) -> Path:
@@ -201,22 +247,6 @@ def brew_executable() -> Optional[str]:
         if path.is_file() and os.access(path, os.X_OK):
             return str(path)
     return None
-
-
-def homebrew_upgrade(version: str, run: Runner = subprocess.run) -> None:
-    """Upgrade through Homebrew; succeed only when the cask now installs ``version``."""
-    brew = brew_executable()
-    if brew is None:
-        raise UpdateError("Homebrew was not found. Run `brew upgrade --cask rockbox-library-manager` yourself.")
-    result = _run([brew, "upgrade", "--cask", CASK], run, timeout=1800)
-    info = _run([brew, "info", "--cask", "--json=v2", CASK], run)
-    try:
-        installed = json.loads(info.stdout)["casks"][0].get("installed")
-    except (ValueError, KeyError, IndexError, TypeError):
-        installed = None
-    if installed != version:
-        detail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
-        raise UpdateError(f"Homebrew did not install {version} yet. {detail[0]}".strip())
 
 
 def downloads_folder() -> Path:

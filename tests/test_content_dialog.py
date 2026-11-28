@@ -73,6 +73,25 @@ class ContentDialogTests(unittest.TestCase):
         self.assertFalse((self.device / "Books/Frank Herbert/Dune.epub").exists())
         self.assertEqual(self.app.books_tree.get_children(), ())
 
+    def test_lists_from_another_player_are_discarded_and_never_used_for_removal(self):
+        self.app.player_tabs.set("books", notify=True)
+        self.wait(lambda: not self.app._player_content_loading)
+        other, _ = make_player(self.base / "Other")
+        stale = pc.ContentIndex(other, [], [pc.BookEntry("/Books/A/B.epub", 1)], [])
+        (self.device / "Books/A").mkdir(parents=True)
+        (self.device / "Books/A/B.epub").write_bytes(b"keep me")
+        self.app._show_player_content((stale, {}))
+        self.wait(lambda: not self.app._player_content_loading)
+        self.assertNotEqual(self.app.player_content.device, other)
+        self.app.player_content = stale
+        if not self.app.books_tree.exists("/Books/A/B.epub"):
+            self.app.books_tree.insert("", "end", iid="/Books/A/B.epub", values=("B",) * 6)
+        self.app.books_tree.selection_set("/Books/A/B.epub")
+        with patch("rockbox_manager.gui.messagebox.askyesno", return_value=True) as ask:
+            self.app.remove_selected_content("books")
+        ask.assert_not_called()
+        self.assertEqual((self.device / "Books/A/B.epub").read_bytes(), b"keep me")
+
     def test_people_pictures_lists_missing_people_and_fetches_after_confirmation(self):
         tagged(self.device / "Music/X/1.flac", artist="Band", albumartist="Band", title="Song (feat. Ann Vey)")
         self.app.open_people_pictures()
