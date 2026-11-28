@@ -171,7 +171,12 @@ def run(args):
                         pass
 
                     def iter_content(self, size):
-                        yield b'{"tag_name":"v99.0.0","name":"Bundle test"}'
+                        # A packaged copy is offered a release only once its own download is attached.
+                        target = updates.platform_target()
+                        assets = [{"name": updates.asset_name("99.0.0", target), "size": 1024, "state": "uploaded",
+                                   "digest": "sha256:" + "a" * 64}] if target else []
+                        yield json.dumps({"tag_name": "v99.0.0", "name": "Bundle test", "body": "Notes",
+                                          "assets": assets}).encode()
 
                 class ReleaseSession(ReleaseReply):
                     def get(self, url, **kwargs):
@@ -189,6 +194,8 @@ def run(args):
                         time.sleep(.01)
                     if app._update_running or not app._update_result.get("available"):
                         raise RuntimeError("Bundled update UI failed")
+                    if updates.platform_target() and not app._update_result.get("asset"):
+                        raise RuntimeError("Bundled update check lost the verified platform download")
                 finally:
                     updates.requests.Session = original_session
                 cancel = threading.Event()

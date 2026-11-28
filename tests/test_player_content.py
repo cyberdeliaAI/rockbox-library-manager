@@ -79,7 +79,8 @@ class PlayerContentTests(unittest.TestCase):
 
     def test_different_files_are_never_overwritten_but_a_same_id_game_is_updated_with_a_backup(self):
         (self.device / "Books/Frank Herbert").mkdir(parents=True)
-        (self.device / "books/frank herbert/DUNE.epub").write_bytes(b"someone else's file")
+        # FAT ignores case: DUNE.epub on the player is the same name as Dune.epub.
+        (self.device / "Books/Frank Herbert/DUNE.epub").write_bytes(b"someone else's file")
         (self.device / "Games").mkdir()
         old = self.device / "Games/My Copy.pbg"
         old.write_bytes(build(meta_entries=((1, "Cave Run"), (3, "1.0"))))
