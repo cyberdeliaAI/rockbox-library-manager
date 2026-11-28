@@ -349,3 +349,123 @@ class GameCatalogDialog(_Worker):
             return
         self.win.destroy()
         self.on_downloaded(result)
+
+
+class PeopleDialog(_Worker):
+    """Find who PodBox shows a picture for and fetch the missing ones into /Artwork/People."""
+
+    def __init__(self, app, device: Path, *, work: Path, engine_args: Any, open_folder: Callable[[Path], None]):
+        from . import people_art
+        self.people_art = people_art
+        self.app, self.device, self.work, self.engine_args = app, Path(device), Path(work), engine_args
+        self.running, self.people = False, []
+        self.cancel = threading.Event()
+        self.win = tk.Toplevel(app.root)
+        self.win.title("People pictures")
+        self.win.geometry("900x600")
+        self.win.configure(bg=C["panel"])
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        body = tk.Frame(self.win, bg=C["panel"], padx=18, pady=16)
+        body.pack(fill="both", expand=True)
+        footer = tk.Frame(body, bg=C["panel"])
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.fetch_btn = ttk.Button(footer, text="Fetch missing pictures", style="Accent.TButton", command=self.fetch)
+        self.fetch_btn.pack(side="left")
+        self.fetch_btn.state(["disabled"])
+        ttk.Button(footer, text="Open Artwork/People", command=lambda: open_folder(
+            self.device.joinpath(*people_art.PEOPLE)) if self.device.joinpath(*people_art.PEOPLE).is_dir()
+            else open_folder(self.device)).pack(side="left", padx=8)
+        self.close_btn = ttk.Button(footer, text="Close", command=self.close)
+        self.close_btn.pack(side="right")
+        self.stop_btn = ttk.Button(footer, text="Stop", command=self.cancel.set)
+        self.stop_btn.pack(side="right", padx=8)
+        tk.Label(body, text="People pictures", bg=C["panel"], fg=C["text"], font=app.F.title).pack(anchor="w")
+        tk.Label(body, text="PodBox shows a picture for featured artists, for each artist of a shared album artist "
+                            "(\"A; B\") and for authors, from /Artwork/People/<Name>.jpg. Names match the way PodBox "
+                            "matches them (case, accents, punctuation, a leading \"The\", & and \"Last, First\"). "
+                            "Missing pictures are found with the same online sources as artist artwork and saved "
+                            "as square baseline JPEG; existing pictures are never replaced.",
+                 bg=C["panel"], fg=C["muted"], font=app.F.small, justify="left", anchor="w",
+                 wraplength=860).pack(fill="x", pady=(4, 8))
+        self.tree = ttk.Treeview(body, columns=("name", "why", "picture"), show="headings", selectmode="extended",
+                                 style="Health.Treeview")
+        for column, text, width in (("name", "Person", 220), ("why", "Why PodBox shows them", 300),
+                                    ("picture", "Picture on the player", 300)):
+            self.tree.heading(column, text=text)
+            self.tree.column(column, width=width, stretch=True)
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tag_configure("missing", foreground=C["warn"])
+        self.status = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=app.F.small, anchor="w",
+                               justify="left", wraplength=860)
+        self.status.pack(fill="x", pady=(6, 0))
+        self.find()
+
+    def busy(self, on: bool) -> None:
+        missing = any(not p.picture for p in self.people)
+        self.fetch_btn.state(["disabled"] if on or not missing else ["!disabled"])
+        self.stop_btn.state(["!disabled"] if on else ["disabled"])
+
+    def close(self) -> None:
+        self.cancel.set()
+        if not self.running:
+            self.win.destroy()
+
+    def _progress(self, text: str) -> None:
+        def show() -> None:
+            if self.alive():
+                self.status.configure(text=text)
+        self.app.ui_queue.put(("ui_callback", (show, ())))
+
+    def find(self) -> None:
+        device, cancel = self.device, self.cancel
+
+        def work() -> list:
+            index = pc.scan_content(device, cancel=cancel)
+            return self.people_art.people_needed(device, books=index.books, cancel=cancel, progress=self._progress)
+
+        self.cancel.clear()
+        self.start("Reading tags on the player…", work, self.show_people)
+
+    def show_people(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=str(result))
+            return
+        self.people = result
+        self.tree.delete(*self.tree.get_children())
+        for index, person in enumerate(result):
+            self.tree.insert("", "end", iid=str(index), tags=() if person.picture else ("missing",),
+                             values=(person.name, person.why, person.picture or "Missing"))
+        missing = sum(not p.picture for p in result)
+        self.status.configure(text=f"{len(result)} people; {missing} without a picture. Select some, or fetch all "
+                                   "missing pictures.")
+        self.busy(False)
+
+    def fetch(self) -> None:
+        from . import artwork_engine as engine
+        selected = [self.people[int(i)] for i in self.tree.selection()] or self.people
+        names = [p.name for p in selected if not p.picture]
+        if not names:
+            self.status.configure(text="The selected people already have pictures.")
+            return
+        if not messagebox.askyesno("People pictures", f"Search online for pictures of {len(names)} people and save "
+                                   f"them to /Artwork/People on the player?", parent=self.win):
+            return
+        device, cancel, args = self.device, self.cancel, self.engine_args
+        cancel.clear()
+
+        def work() -> dict:
+            return self.people_art.fetch_pictures(device, names, self.work, args=args, creds=engine.load_credentials(),
+                                                  cancel=cancel, progress=self._progress)
+
+        self.start(f"Fetching pictures for {len(names)} people…", work, self.fetched, lock=True)
+
+    def fetched(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Stopped: {result}")
+            return
+        saved = sum(1 for text in result.values() if text.startswith("Saved"))
+        self.app.log_app(f"People pictures: saved {saved} of {len(result)}")
+        self.find()
+        self.status.configure(text=f"Saved {saved} of {len(result)} pictures. On the player run Settings → Library → "
+                                   "Maintenance → Update Art Cache, or PodBox preparation → Prepare artwork cache.")

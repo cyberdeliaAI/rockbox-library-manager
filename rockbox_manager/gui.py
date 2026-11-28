@@ -890,6 +890,8 @@ class ArtworkApp:
                  "Inspect a player, prepare its database, artwork cache or sound index, and restore backups."),
                 ("Rockbox database…", self.open_rockbox_database,
                  "Apply reviewed tag changes to tracks already indexed in a Rockbox database."),
+                ("People pictures…", self.open_people_pictures,
+                 "Find featured artists, shared album artists and authors without a picture and fetch them."),
             ],
             "Music and listening": [
                 ("Prepare media…", self.open_media_tools, "Convert high-resolution FLAC and resize or replace covers."),
@@ -1086,6 +1088,19 @@ class ArtworkApp:
 
         self._add_content_dialog = AddContentDialog(self, device, paths, backups=local_app_dir() / "player-content-backups",
                                                     on_done=done)
+
+    def open_people_pictures(self) -> None:
+        from .content_dialog import PeopleDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_people_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        self._people_dialog = PeopleDialog(self, device, work=local_app_dir() / "people-pictures",
+                                           engine_args=self._engine_args(device), open_folder=open_in_file_manager)
 
     def open_game_catalog(self) -> None:
         from .content_dialog import GameCatalogDialog
@@ -1632,7 +1647,8 @@ class ArtworkApp:
         player_menu = tk.Menu(menubar, tearoff=False)
         player_menu.add_command(label="Player overview", command=lambda: self.set_view("player"))
         player_menu.add_separator()
-        for label, command in (("PodBox preparation…", self.open_podbox_tools),
+        for label, command in (("Add to player…", self.open_add_content), ("People pictures…", self.open_people_pictures),
+                               ("PodBox preparation…", self.open_podbox_tools),
                                ("Rockbox database…", self.open_rockbox_database),
                                ("Prepare media…", self.open_media_tools), ("EQ Refit…", self.open_eq_refit),
                                ("Listening history…", self.open_listening_history),

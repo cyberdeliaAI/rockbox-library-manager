@@ -66,6 +66,8 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   cart with its logo, backs up saves and fetches verified games from
   cyberdeliaAI/podbox-games; **E-books** flags DRM-locked books. See
   [player content](docs/player-content.md).
+- Use **Player → People pictures…** to find featured artists, shared album
+  artists and authors without a picture and fetch them into `/Artwork/People`.
 - Use **Player → PodBox preparation…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete

@@ -48,6 +48,10 @@
   format checks) on the player; back up game saves; remove games and e-books
   into verified local backups; fetch SHA-256-verified games from
   cyberdeliaAI/podbox-games for review.
+- Add **People pictures…**: list featured artists, shared album artists and
+  authors PodBox shows a picture for, matched with PodBox's name rules, and
+  fetch missing ones into `/Artwork/People` through the existing artist-artwork
+  sources without replacing existing pictures.
 
 ## 1.6.0-beta.1
 

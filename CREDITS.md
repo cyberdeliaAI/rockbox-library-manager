@@ -41,6 +41,15 @@ timestamps; these adaptations are marked in the supplied source and build recipe
 cases are adapted from its `tools/dbfeat` harness. These originate from the same
 pinned PodBox revision and are distributed under GPL v2 with this application.
 
+`people_art.py` adapts the person-name reduction of PodBox's
+`apps-ipod/metadata/art_name.c`. `pbg.py` and `ebooks.py` are independent Python
+readers written from PodBox's Arcade loader (`apps-ipod/games/arcade`, SDK
+`arcade/sdk`) and e-book readers (`apps-ipod/viewers/text_viewer`,
+`apps-ipod/files/book_index.c`) at the pinned revision, so the application
+predicts what the player accepts. The game catalogue reads releases of
+[cyberdeliaAI/podbox-games](https://github.com/cyberdeliaAI/podbox-games) (MIT);
+games are downloaded only when you choose them and are not bundled.
+
 ## Tagcast
 
 The online sources in [rockbox_manager/sources.py](rockbox_manager/sources.py)

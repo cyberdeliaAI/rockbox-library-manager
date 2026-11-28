@@ -87,6 +87,26 @@ Local backups of replaced and removed files are kept in the application's data
 folder under `player-content-backups`; downloaded games under `game-downloads`.
 Backups are never deleted automatically.
 
+## People pictures
+
+PodBox shows a picture for featured (guest) artists, for each artist of a shared
+album artist (`Madonna; Charli XCX`) and for authors, from
+`/Artwork/People/<Name>.jpg`. **Player → People pictures…** reads every track's
+artist, album artist and title on the player (nothing is written), finds guests
+with PodBox's credit rules (`feat.`, `ft.`, `featuring`, `duet with`, `w/`, `f/`;
+library artists and `known_artists.txt` keep names such as *Earth, Wind & Fire*
+whole) and lists who has a picture. Names match as PodBox matches them (adapted
+from its `art_name.c`): case, accents, punctuation and spaces are ignored, `&`
+equals "and", a leading "The" and a trailing ", The" are ignored, and
+"Pratchett, Terry" also matches "Terry Pratchett".
+
+**Fetch missing pictures** asks first, then uses the same online sources,
+candidate scoring and provider pacing as automatic artist artwork. Each picture
+is prepared locally as a square baseline JPEG at the configured size, copied
+under a hidden name and renamed. Existing pictures are never replaced. Afterwards
+run **Settings → Library → Maintenance → Update Art Cache** on the player, or
+**PodBox preparation… → Prepare artwork cache**.
+
 ## Limits
 
 * Format checks follow PodBox's source at the pinned revision; they do not

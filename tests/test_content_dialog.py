@@ -28,7 +28,7 @@ class ContentDialogTests(unittest.TestCase):
         self.album = local / "Album"
 
     def cleanup(self):
-        for name in ("_add_content_dialog", "_game_catalog"):
+        for name in ("_add_content_dialog", "_game_catalog", "_people_dialog"):
             dialog = getattr(self.app, name, None)
             if dialog is not None:
                 self.wait(lambda: not dialog.running)
@@ -72,6 +72,21 @@ class ContentDialogTests(unittest.TestCase):
         self.wait(lambda: not self.app._player_content_loading)
         self.assertFalse((self.device / "Books/Frank Herbert/Dune.epub").exists())
         self.assertEqual(self.app.books_tree.get_children(), ())
+
+    def test_people_pictures_lists_missing_people_and_fetches_after_confirmation(self):
+        tagged(self.device / "Music/X/1.flac", artist="Band", albumartist="Band", title="Song (feat. Ann Vey)")
+        self.app.open_people_pictures()
+        dialog = self.app._people_dialog
+        self.wait(lambda: not dialog.running)
+        self.assertEqual([dialog.tree.set(i, "name") for i in dialog.tree.get_children()], ["Ann Vey"])
+        self.assertTrue(dialog.fetch_btn.instate(["!disabled"]))
+        with patch("rockbox_manager.content_dialog.messagebox.askyesno", return_value=True), \
+                patch("rockbox_manager.people_art.fetch_pictures", return_value={"Ann Vey": "Saved from Deezer."}) as fetch:
+            dialog.fetch_btn.invoke()
+            self.wait(lambda: not dialog.running)
+            self.wait(lambda: not dialog.running)
+        self.assertEqual(fetch.call_args.args[1], ["Ann Vey"])
+        self.assertFalse(self.app.operation_lock.locked())
 
     def test_catalogue_downloads_are_reviewed_before_copying(self):
         asset = {"name": "cave.pbg", "size": self.game.stat().st_size, "sha256": "0" * 64}
