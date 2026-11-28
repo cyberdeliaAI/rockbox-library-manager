@@ -7,6 +7,16 @@
 - Add read-only player inspection for firmware, PodBox layout, database masters,
   artwork-cache location, sound-index record count and interrupted installations.
 - Show a sidebar link to the release page when a newer stable version is available.
+- Accept PodBox databases with audiobook series numbers, which PodBox stores in
+  the upper half of each entry's flag word; the Rockbox database updater and
+  PodBox preparation preserve them verbatim and still refuse unknown flag bits.
+- Read PodBox's typed EQ presets (`eq filter N: cutoff, q, gain, TYPE`) in EQ
+  Refit, fit each band with its own filter type and export in the source format.
+- Import PodBox's default `playback.log` (and rotated `playback_NNNN.log`) into
+  listening history with an explicit UTC offset, reading each logged track's tags
+  on the player the way PodBox fills `.scrobbler.log`, so both logs deduplicate.
+- Build the PodBox preparation engines and host codecs from PodBox
+  `a438f3a`, adding full Unicode names, series numbers and current soundscan flags.
 
 ## 1.6.0-beta.1
 

@@ -156,7 +156,7 @@ class ListeningDialog(ActivityDialog):
         self.controls.append(entry)
         row = tk.Frame(history, bg=C["panel"])
         row.pack(fill="x", pady=6)
-        tk.Label(row, text="UTC offset (minutes, only if unknown):", bg=C["panel"], fg=C["text"]).pack(side="left")
+        tk.Label(row, text="UTC offset (minutes; for PodBox playback.log or unknown zones):", bg=C["panel"], fg=C["text"]).pack(side="left")
         offset = ttk.Entry(row, textvariable=self.offset, width=7)
         offset.pack(side="left", padx=6)
         self.controls.append(offset)
@@ -270,7 +270,7 @@ class ListeningDialog(ActivityDialog):
             self.load()
 
     def choose(self):
-        path = filedialog.askopenfilename(parent=self.win, title="Choose .scrobbler.log (read-only)")
+        path = filedialog.askopenfilename(parent=self.win, title="Choose .scrobbler.log or PodBox playback.log (read-only)")
         if path:
             self.path.set(path)
 
@@ -303,7 +303,9 @@ class ListeningDialog(ActivityDialog):
         def done(value):
             self.preview = value
             self.render(value.events[:PAGE_SIZE], f"LOG PREVIEW: {len(value.events)} unique events; {value.invalid} invalid lines; "
-                        f"{value.duplicates} repeated events. Showing first {PAGE_SIZE}. Nothing imported.\n"
+                        f"{value.duplicates} repeated events"
+                        + (f"; {value.unresolved} plays of missing or unreadable tracks skipped" if value.unresolved else "")
+                        + f". Showing first {PAGE_SIZE}. Nothing imported.\n"
                         + ("A fixed historical offset applies to the whole log; review daylight-saving changes before importing." if value.fixed_offset else "Times are shown in UTC."))
         self.run("Reading log preview…", lambda: preview_log(path, offset, self.cancel), done)
 

@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 
 from . import rockbox_database as database
 
-REVISION = "f0850c4647e7c1cfde11ffc89ab40b55f8aa5635"
+REVISION = "a438f3a4f2a1c3894fee99959ba5506760d1a514"
 JOURNAL = "rockbox-library-manager-podbox-transaction.json"
 OPERATIONS = {"update": "database_pb", "rebuild": "database_pb", "artwork": "artcache_pb", "soundscan": "soundscan"}
 PODBOX_TARGETS = {"ipodvideo": "iPod Video", "ipod6g": "iPod Classic"}

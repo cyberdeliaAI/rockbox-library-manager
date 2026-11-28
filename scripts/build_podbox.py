@@ -17,7 +17,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REVISION = "f0850c4647e7c1cfde11ffc89ab40b55f8aa5635"
+REVISION = "a438f3a4f2a1c3894fee99959ba5506760d1a514"
 CODECS = ("flac", "wav", "mpa", "aac", "vorbis", "opus", "alac", "aiff", "wavpack")
 
 

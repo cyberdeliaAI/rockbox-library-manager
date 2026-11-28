@@ -30,7 +30,7 @@ in this companion project by [cyberdeliaAI](https://github.com/cyberdeliaAI).
 Full credit for the original artwork tool remains with Anthony Fletcher.
 
 The PodBox preparation engines and host codecs are built from the player sources
-at `f0850c4647e7c1cfde11ffc89ab40b55f8aa5635`, including `database_pb`,
+at `a438f3a4f2a1c3894fee99959ba5506760d1a514`, including `database_pb`,
 `artcache_pb` and `soundscan`. Their original source/license notices are retained
 in the corresponding-source archive shipped in `licenses/PodBox/source.tar.gz`.
 This project's host adapters enforce the local preview overlay and explicit FAT

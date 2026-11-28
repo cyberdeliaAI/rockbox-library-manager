@@ -277,7 +277,10 @@ class TagDatabase:
             raise DatabaseError("The master database size does not match its string tables.")
         paths = set()
         for idx, row in enumerate(rows):
-            if row[23] & ~0x1F or row[23] & 2:
+            # PodBox stores an audiobook series number in the upper 16 bits of the
+            # flag word (FLAG_SERIES_SHIFT). It is preserved verbatim; only the
+            # Rockbox flag bits below it are interpreted.
+            if row[23] & 0xFFFF & ~0x1F or row[23] & 2:
                 raise DatabaseError("Unsupported database flags (possibly an in-memory cache).")
             if row[23] & 1:
                 continue  # Deleted rows hold CRCs, not offsets. Preserve them verbatim.

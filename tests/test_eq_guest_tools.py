@@ -83,6 +83,36 @@ class EqToolTests(unittest.TestCase):
                 self.fit()
         self.assertFalse((self.base / "new.cfg").exists())
 
+    def test_typed_podbox_presets_keep_band_types_and_their_format(self):
+        legacy = self.fit()
+        # The same curve in PodBox's typed format, with bands in different slots.
+        self.path.write_bytes(b"eq enabled: on\neq auto headroom: on\n"
+                              b"eq filter 3: 60, 7, 50, low_shelf\neq filter 5: 250, 10, 20, PEAK\n"
+                              b"eq filter 0: 14000, 7, -40, HIGH_SHELF\n# keep\n")
+        typed = self.fit()
+        self.assertEqual(typed.before, 3)
+        for typed_db, legacy_db in zip(typed.response_before, legacy.response_before, strict=True):
+            self.assertAlmostEqual(typed_db, legacy_db, places=9)
+        lines = typed.output.decode().splitlines()
+        self.assertEqual([line for line in lines if line.startswith("eq filter")],
+                         [line for line in lines if "filter" in line])
+        self.assertEqual(len([line for line in lines if line.startswith("eq filter")]), 10)
+        self.assertTrue(all(line.rsplit(", ", 1)[1] in ("LOW_SHELF", "PEAK", "HIGH_SHELF")
+                            for line in lines if line.startswith("eq filter")))
+        for preserved in ("eq auto headroom: on", "# keep"):
+            self.assertIn(preserved, lines)
+        # Old names are dropped from typed output, so they cannot override the refit.
+        self.path.write_bytes(b"eq filter 1: 250, 10, 20, PEAK\neq filter 2: 500, 10, 30, PEAK\n"
+                              b"eq filter 3: 900, 10, 10, PEAK\neq high shelf filter: 14000, 7, 0\n")
+        mixed = self.fit()
+        self.assertNotIn(b"eq high shelf filter", mixed.output)
+        for content in (b"eq filter 1: 250, 10, 20", b"eq filter 1: 250, 10, 20, NOTCH", b"eq filter 10: 250, 10, 20, PEAK",
+                        b"eq low shelf filter: 60, 7, 50, LOW_SHELF",
+                        b"eq filter 0: 60, 7, 50, LOW_SHELF\neq low shelf filter: 60, 7, 50"):
+            self.path.write_bytes(content)
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                self.fit()
+
     def test_flat_and_already_minimal_presets_do_not_export(self):
         for gain in (0, 50):
             self.path.write_text(f"eq low shelf filter: 60, 7, {gain}\n")

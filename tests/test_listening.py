@@ -107,6 +107,52 @@ class ListeningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preview_log(self.log)
 
+    def test_podbox_playback_log_matches_scrobbler_events_and_never_guesses_tracks(self):
+        import shutil
+        from mutagen.flac import FLAC
+        device = self.base / "Player"
+        user = device / ".rockbox/library/user"
+        user.mkdir(parents=True)
+        fixture = Path(__file__).parent / "fixtures/silence.flac"
+        tagged, untitled = device / "Music/A/B/01.flac", device / "Music/A/B/02 Bare.flac"
+        tagged.parent.mkdir(parents=True)
+        for path, tags in ((tagged, {"artist": "Ärtist", "album": "Album", "title": "Song", "tracknumber": "3/12"}),
+                           (untitled, {"albumartist": "Band"})):
+            shutil.copyfile(fixture, path)
+            audio = FLAC(path)
+            for key, value in tags.items():
+                audio[key] = [value]
+            audio.save()
+        log = user / "playback.log"
+        log.write_text("1700003600:200000:240000:/<HDD0>/Music/A/B/01.flac\n"
+                       "1700003600:200000:240000:/<HDD0>/Music/A/B/01.flac\n"
+                       "1700007200:1000:240000:/Music/A/B/02 Bare.flac\n"
+                       "1700010000:5000:9000:/Music/A/B/missing.flac\n"
+                       "1700010000:5000:9000:/../escape.flac\nnot a line\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "local time"):
+            preview_log(log)
+        preview = preview_log(log, 60)
+        self.assertEqual((len(preview.events), preview.duplicates, preview.unresolved, preview.invalid), (2, 1, 1, 2))
+        self.assertTrue(preview.fixed_offset)
+        song, bare = preview.events
+        self.assertEqual((song.artist, song.album, song.title, song.number, song.duration, song.rating, song.timestamp),
+                         ("Ärtist", "Album", "Song", 3, 240, "L", 1700000000))
+        self.assertEqual((bare.artist, bare.title, bare.rating), ("Band", "02 Bare.flac", "S"))
+        # The same play in PodBox's .scrobbler.log is one event, not two.
+        self.log.write_text("#AUDIOSCROBBLER/1.1\n#TZ/UNKNOWN\nÄrtist\tAlbum\tSong\t3\t240\tL\t1700003600\t\n",
+                            encoding="utf-8")
+        scrobbler = preview_log(self.log, 60)
+        self.assertEqual(scrobbler.events[0].id, song.id)
+        self.assertEqual(self.store.import_preview(scrobbler), 1)
+        self.assertEqual(self.store.import_preview(preview), 1)
+        rotated = user / "playback_0001.log"
+        rotated.write_bytes(log.read_bytes())
+        self.assertEqual(self.store.import_preview(preview_log(rotated, 60)), 0)
+        copied = self.base / "playback.log"
+        copied.write_bytes(log.read_bytes())
+        with self.assertRaisesRegex(ValueError, "library/user"):
+            preview_log(copied, 60)
+
     def test_unknown_format_and_timeless_logs_are_not_treated_as_real_utc_history(self):
         for header in ("#AUDIOSCROBBLER/9.0\n#TZ/UTC\n", "#CLIENT/Rockbox Timeless\n#TZ/UTC\n"):
             self.log.write_text(header+log_line())

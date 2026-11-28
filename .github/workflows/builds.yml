@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: anthonyfletcher/podbox
-          ref: f0850c4647e7c1cfde11ffc89ab40b55f8aa5635
+          ref: a438f3a4f2a1c3894fee99959ba5506760d1a514
           path: build/podbox-source
           persist-credentials: false
       - name: Set up Windows native compiler

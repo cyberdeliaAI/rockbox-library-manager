@@ -10,6 +10,18 @@ Open **Settings → Listening history and statistics…**. Opening loads local d
 only. Choose a `.scrobbler.log` exported by your player's scrobbler plugin. The
 app does not derive events from aggregate play counts or modify playback data.
 
+PodBox writes `.rockbox/library/user/playback.log` by default (rotated to
+`playback_NNNN.log`), one `timestamp:elapsed:length:path` line per play; it writes
+`/.scrobbler.log` only with **Logging: On + Last.fm**. Open a playback log
+directly from the player's `.rockbox/library/user` folder. Its timestamps are the
+player's local time, so a UTC offset is always required. Artist, album, title and
+track number are read from each logged track on the player exactly as PodBox
+fills `.scrobbler.log` (artist, else album artist, else `<UNTAGGED>`; title, else
+the file name), and L/S uses PodBox's 50% rule, so the same play imported from
+both logs is one event. Plays of missing or unreadable tracks are counted and
+skipped, never guessed from file names. Tag edits made after a play change what
+is read; import logs before retagging.
+
 1. **Preview log** shows UTC start times, artist, album, title, L (listened) / S
    (skipped), full duration, and invalid/repeated line counts. The first 200
    entries are displayed; import includes all valid reviewed entries.
