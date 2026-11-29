@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from rockbox_manager import playlists as pl
 from rockbox_manager import sync
@@ -254,6 +255,140 @@ class SyncTests(unittest.TestCase):
     def test_the_library_must_not_be_the_player(self):
         with self.assertRaisesRegex(sync.SyncError, "not on the player"):
             sync.plan_sync(self.device, self.device / "Music", self.selection)
+
+
+
+class MergeAndConvertTests(unittest.TestCase):
+    setUp, plan = SyncTests.setUp, SyncTests.plan
+
+    def lines(self, relative="Playlists/Mix.m3u8"):
+        return [line for line in (self.device / relative).read_text(encoding="utf-8").splitlines()
+                if not line.startswith("#")]
+
+    def test_entries_merge_three_ways(self):
+        base = ["/a", "/b", "/c"]
+        self.assertEqual(sync.merge_entries(base, ["/a", "/x", "/c"], ["/n", "/a", "/b", "/c"]), ["/n", "/a", "/x", "/c"])
+        self.assertEqual(sync.merge_entries(base, ["/y", "/a", "/b", "/c"], ["/a", "/c"]), ["/y", "/a", "/c"])
+        self.assertEqual(sync.merge_entries(base, ["/A", "/b"], ["/a", "/b", "/c", "/d"]), ["/a", "/b", "/d"])
+
+    def test_a_playlist_changed_on_both_sides_is_merged_after_a_backup(self):
+        sync.apply_sync(self.plan())
+        self.assertEqual(self.lines(), ["/Music/Band/Record/02.flac", "/Music/Other/Second/01.flac"])
+        record = sync.load_manifest(self.device)["files"]["/Playlists/Mix.m3u8"]
+        self.assertEqual(record["entries"], ["/Music/Band/Record/02.flac", "/Music/Other/Second/01.flac"])
+        mine = "#EXTM3U\n/Music/Band/Record/02.flac\n/Music/Artist/Album/01.flac\n"   # edited on the player
+        (self.device / "Playlists/Mix.m3u8").write_text(mine, encoding="utf-8")
+        (self.library / "Mix.m3u8").write_text("Band/Record/01.flac\nBand/Record/02.flac\nOther/Second/01.flac\n",
+                                               encoding="utf-8")
+        plan = self.plan()
+        merge = plan.of("merge")
+        self.assertEqual([a.player for a in merge], ["/Playlists/Mix.m3u8"])
+        self.assertIn("1 addition(s) and 1 removal(s)", merge[0].note)
+        self.assertIn("1 to merge", plan.summary())
+        with self.assertRaisesRegex(sync.SyncError, "backup"):
+            sync.apply_sync(plan)
+        backups = self.base / "Backups"
+        result = sync.apply_sync(self.plan(), backups=backups)
+        self.assertEqual(result.merged, 1)
+        self.assertEqual(self.lines(), ["/Music/Band/Record/01.flac", "/Music/Band/Record/02.flac",
+                                        "/Music/Artist/Album/01.flac"])
+        self.assertEqual((result.backup / "Playlists/Mix.m3u8").read_text(encoding="utf-8"), mine)
+        self.assertFalse(self.plan().of("merge", "update", "add"), "merged and up to date")
+        (self.library / "Mix.m3u8").write_text("Band/Record/01.flac\nOther/Second/01.flac\n", encoding="utf-8")
+        later = self.plan().of("update")
+        self.assertEqual([a.player for a in later], ["/Playlists/Mix.m3u8"])
+        self.assertIn("Keeps 1 entry added on the player", later[0].note)
+        sync.apply_sync(self.plan())
+        self.assertEqual(self.lines(), ["/Music/Band/Record/01.flac", "/Music/Artist/Album/01.flac"],
+                         "the player's earlier addition and removal survive the next sync")
+
+    def test_hires_flac_is_converted_on_the_way_and_back_when_turned_off(self):
+        from rockbox_manager import media_tools
+        converted = b"fLaC converted to 16-bit"
+
+        def convert(source, target, executable, cancel):
+            self.assertEqual(executable, "/usr/bin/ffmpeg")
+            target.write_bytes(converted)
+
+        hires = lambda path: "24-bit / 96 kHz" if path.name == "01.flac" else ""  # noqa: E731
+        selection = sync.Selection(albums={"Band/Record"}, convert_hires=True)
+        with patch.object(sync, "hires", side_effect=hires), \
+                patch.object(media_tools, "find_ffmpeg", return_value="/usr/bin/ffmpeg"), \
+                patch.object(media_tools, "convert_flac", side_effect=convert):
+            plan = self.plan(selection)
+            action = next(a for a in plan.actions if a.player.endswith("/01.flac"))
+            self.assertTrue(action.convert)
+            self.assertIn("Converted from 24-bit / 96 kHz", action.note)
+            result = sync.apply_sync(plan)
+            self.assertEqual(result.converted, 1)
+            self.assertEqual((self.device / "Music/Band/Record/01.flac").read_bytes(), converted)
+            self.assertEqual((self.device / "Music/Band/Record/02.flac").read_bytes(),
+                             (self.library / "Band/Record/02.flac").read_bytes())
+            record = sync.load_manifest(self.device)["files"]["/Music/Band/Record/01.flac"]
+            self.assertTrue(record["converted"])
+            self.assertFalse(self.plan(selection).of("update", "add"))
+            self.assertTrue(sync.load_manifest(self.device)["selection"]["convert_hires"])
+            back = self.plan(sync.Selection(albums={"Band/Record"}))
+        self.assertEqual([a.player for a in back.of("update")], ["/Music/Band/Record/01.flac"])
+        self.assertIn("without conversion", back.of("update")[0].note)
+        with patch.object(sync, "hires", side_effect=hires), \
+                patch.object(media_tools, "find_ffmpeg", side_effect=media_tools.MediaError("FFmpeg was not found.")):
+            (self.device / "Music/Band/Record/01.flac").unlink()
+            with self.assertRaisesRegex(sync.SyncError, "turn off converting"):
+                self.plan(selection)
+
+    def test_a_recorded_list_alone_is_applied_so_later_merges_use_it(self):
+        sync.apply_sync(self.plan())
+        (self.device / "Playlists/Mix.m3u8").write_text("#EXTM3U\n/Music/Band/Record/02.flac\n", encoding="utf-8")
+        (self.library / "Mix.m3u8").write_text("Band/Record/01.flac\nBand/Record/02.flac\nOther/Second/01.flac\n",
+                                               encoding="utf-8")
+        sync.apply_sync(self.plan(), backups=self.base / "Backups")
+        self.assertEqual(self.lines(), ["/Music/Band/Record/01.flac", "/Music/Band/Record/02.flac"])
+        (self.library / "Mix.m3u8").write_text("Band/Record/01.flac\nBand/Record/02.flac\n", encoding="utf-8")
+        plan = self.plan()
+        self.assertEqual([a.player for a in plan.of("rebase")], ["/Playlists/Mix.m3u8"])
+        self.assertTrue(plan.changes)
+        self.assertIn("1 playlist(s) to record", plan.summary())
+        sync.apply_sync(plan)
+        (self.library / "Mix.m3u8").write_text("Band/Record/01.flac\nBand/Record/02.flac\nOther/Second/01.flac\n",
+                                               encoding="utf-8")
+        sync.apply_sync(self.plan())
+        self.assertEqual(self.lines(), ["/Music/Band/Record/01.flac", "/Music/Band/Record/02.flac",
+                                        "/Music/Other/Second/01.flac"], "added back on this computer, so it returns")
+
+    def test_an_emptied_playlist_stays_empty(self):
+        self.assertEqual(sync.merge_entries(["/a", "/b"], ["/a"], ["/b"]), [])
+        sync.apply_sync(self.plan(sync.Selection(playlists={"Mix.m3u8"})))
+        record = sync.load_manifest(self.device)["files"]["/Playlists/Mix.m3u8"]
+        self.assertEqual(len(record["entries"]), 2)
+
+    def test_conversion_estimates_an_upper_bound_keeps_identical_copies_and_skips_failures(self):
+        from rockbox_manager import media_tools
+        path = self.library / "Band/Record/01.flac"
+        info = {"bits": 24, "rate": 96000, "channels": 2, "samples": 96000 * 60}
+        with patch.object(media_tools, "audio_info", return_value=info):
+            self.assertGreaterEqual(sync._converted_size(path), 44100 * 60 * 2 * 2)
+        target = self.device / "Music/Band/Record/01.flac"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(path.read_bytes())                           # the same file, not copied by this app
+        hires = lambda p: "24-bit / 96 kHz"  # noqa: E731
+
+        def broken(source, target, executable, cancel):
+            raise media_tools.MediaError("Converted audio format or duration does not match")
+
+        selection = sync.Selection(albums={"Band/Record"}, playlists={"Mix.m3u8"}, convert_hires=True)
+        with patch.object(sync, "hires", side_effect=hires), \
+                patch.object(media_tools, "find_ffmpeg", return_value="ffmpeg"), \
+                patch.object(media_tools, "convert_flac", side_effect=broken):
+            plan = self.plan(selection)
+            present = next(a for a in plan.actions if a.player == "/Music/Band/Record/01.flac")
+            self.assertEqual(present.kind, "present", "an identical original is recognised with conversion on")
+            result = sync.apply_sync(plan)
+        self.assertEqual(len(result.skipped), 2, "02.flac and Other/Second/01.flac failed to convert")
+        self.assertIn("could not be converted and was not copied", result.skipped[0])
+        self.assertTrue((self.device / "Playlists/Mix.m3u8").is_file(), "the rest of the sync went on")
+        self.assertFalse((self.device / "Music/Band/Record/02.flac").exists())
+        self.assertFalse(any(p.name.startswith(".rlm-") for p in (self.device / "Music/Band/Record").iterdir()))
 
 
 if __name__ == "__main__":

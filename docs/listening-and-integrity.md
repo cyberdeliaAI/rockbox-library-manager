@@ -47,6 +47,13 @@ is read; import logs before retagging.
    are refused. JSON preserves exact text; formula-like CSV fields receive an
    apostrophe for spreadsheet safety. Times are UTC epochs.
 
+**On the player** reads the play counts, ratings (shown in stars) and total play
+time that the player's database keeps for each track: PodBox's
+`/.rockbox/library/database`, else Rockbox's `/.rockbox`. It reads the files only,
+with the same checks as the database updater, and keeps the counts apart from the
+history above. **Export…** writes them to a new CSV or JSON file. The database's
+"last played" value is an ordering number, not a time.
+
 Data is stored separately from the folder index in local `listening.sqlite3`,
 with owner-only POSIX permissions. Limits: 64 MiB per log, 16 KiB per line and
 250,000 unique local events. Invalid UTF-8/data lines are counted rather than

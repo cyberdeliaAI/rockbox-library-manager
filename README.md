@@ -81,7 +81,17 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   edits an album's `notes.md` (it goes to the player with the album), and the
   **Notes** tab on the Player page lists, writes, edits and removes pages in
   `/Notes`, with a section per track from the tags and checks for PodBox's limits.
-  See [lyrics and liner notes](docs/lyrics-and-notes.md).
+  **From Wikipedia…** fills pages for albums and artists without one from the
+  opening of their Wikipedia article (found through MusicBrainz), with the
+  licence's source line, after a review. LRCLIB word timing is kept in `.lrc`
+  files. See [lyrics and liner notes](docs/lyrics-and-notes.md).
+- Use **Player → Known artists…** to keep names such as *Earth, Wind & Fire*
+  whole in PodBox's guest credits (`known_artists.txt`), with suggestions from
+  the player's tags.
+- **Sync** merges playlists edited on both the player and this computer (after a
+  backup of the player's version) and can convert hi-res FLAC to 16-bit / 44.1 kHz
+  on the way. **Listening history → On the player** reads and exports the play
+  counts and ratings the player keeps.
 - Use **Player → PodBox preparation…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete

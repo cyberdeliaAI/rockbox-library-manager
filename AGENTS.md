@@ -65,13 +65,19 @@ and updates to an existing Rockbox database.
   rules, `/Playlists/*.m3u8`) and the reviewed one-way sync with an on-player
   manifest and append-only log. Never change files the app did not copy; removal
   is opt-in, keeps changed copies and copies without a source, and stops when the
-  library looks unavailable.
+  library looks unavailable. Playlists changed on both sides are three-way merged
+  (base: this computer's list at the last sync) after a backup; optional hi-res
+  FLAC conversion uses `media_tools.convert_flac` and never touches the library.
 - `lyrics.py` / `lyrics_dialog.py`: timed lyrics as PodBox finds them (files up the
   folders, MP3 SYLT), tag-to-.lrc and reviewed LRCLIB lookups; new .lrc files only.
   `notes.py` / `notes_dialog.py`: PodBox liner-notes pages (/Notes, notes.md, bio.md),
   which page wins, checks, new pages and backed-up edits. Never write music files.
+  `wiki_notes.py`: explicit MusicBrainz→Wikidata→Wikipedia openings with the CC BY-SA
+  source line; never fetch on opening, never replace a page.
 - `people_art.py`: who PodBox shows a picture for (split album artists, guests,
   authors), PodBox's name matching, and verified writes to `/Artwork/People`.
+  It also edits `/.rockbox/library/user/known_artists.txt` (reviewed, stale-checked,
+  backed up): the only `.rockbox/library` file the app writes.
 - `app_log.py`: private rotating diagnostics log and exception hooks.
   `self_update.py`: verified update downloads and install routes (signed Mac app,
   Homebrew, manual portable download); installing is always explicit.

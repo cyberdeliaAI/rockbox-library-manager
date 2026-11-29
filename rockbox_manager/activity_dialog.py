@@ -14,7 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import integrity, scrobbling
-from .listening import ListeningStore, PAGE_SIZE, preview_log
+from .listening import ListeningStore, PAGE_SIZE, export_player_counts, preview_log, read_player_counts
 from .ui_theme import C
 from .widgets import ScrollFrame
 
@@ -144,9 +144,12 @@ class ListeningDialog(ActivityDialog):
         self.events, self.page_number, self.total = {}, 0, 0
         notebook = ttk.Notebook(self.body)
         notebook.pack(fill="both", expand=True)
-        history, stats, accounts = (tk.Frame(notebook, bg=C["panel"], padx=10, pady=10) for _ in range(3))
-        for frame, label in ((history, "History"), (stats, "Statistics"), (accounts, "Scrobbling · optional")):
+        history, stats, player, accounts = (tk.Frame(notebook, bg=C["panel"], padx=10, pady=10) for _ in range(4))
+        for frame, label in ((history, "History"), (stats, "Statistics"), (player, "On the player"),
+                             (accounts, "Scrobbling · optional")):
             notebook.add(frame, text=label)
+        self.player_counts = []
+        self._build_player_counts(player)
         self.path, self.offset, self.search = tk.StringVar(), tk.StringVar(), tk.StringVar()
         row = tk.Frame(history, bg=C["panel"])
         row.pack(fill="x")
@@ -352,6 +355,66 @@ class ListeningDialog(ActivityDialog):
 
     def selected(self):
         return [self.events[key] for key in self.tree.selection() if key in self.events]
+
+    def _build_player_counts(self, frame):
+        tk.Label(frame, text="Play counts, ratings and play time the player's database keeps for each track (PodBox "
+                 "and Rockbox count a play when most of a track was heard). Reading changes nothing on the player; "
+                 "these counts stay separate from the history and statistics above. Export them to keep them on "
+                 "this computer.", bg=C["panel"], fg=C["text"], justify="left", wraplength=880).pack(anchor="w")
+        row = tk.Frame(frame, bg=C["panel"])
+        row.pack(fill="x", pady=6)
+        self.button(row, "Read from the player", self.read_counts, side="left")
+        self.counts_export_btn = self.button(row, "Export…", self.export_counts, side="left", padx=6)
+        self.counts_export_btn.state(["disabled"])
+        self.counts_note = tk.Label(frame, text="", bg=C["panel"], fg=C["muted"], anchor="w", justify="left",
+                                    wraplength=880)
+        self.counts_note.pack(fill="x", pady=(0, 4))
+        columns = ("plays", "rating", "title", "artist", "album", "played")
+        area = tk.Frame(frame)
+        area.pack(fill="both", expand=True)
+        self.counts_tree = ttk.Treeview(area, columns=columns, show="headings", selectmode="browse")
+        for name, label, width in zip(columns, ("Plays", "Rating", "Title", "Artist", "Album", "Time played"),
+                                      (60, 70, 220, 160, 160, 90)):
+            self.counts_tree.heading(name, text=label)
+            self.counts_tree.column(name, width=width, minwidth=40, stretch=name in ("title", "artist", "album"))
+        scroll = ttk.Scrollbar(area, command=self.counts_tree.yview)
+        self.counts_tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.counts_tree.pack(fill="both", expand=True)
+
+    def read_counts(self):
+        device = self.app._player_root() if hasattr(self.app, "_player_root") else None
+        if device is None:
+            self.status.configure(text="Connect the player and choose its Music folder first.")
+            return
+        self.run("Reading the player's database…", lambda: read_player_counts(device), self.show_counts,
+                 cancellable=False)
+
+    def show_counts(self, counts):
+        self.player_counts = counts
+        self.counts_tree.delete(*self.counts_tree.get_children())
+        for index, count in enumerate(counts[:5000]):
+            minutes = count.playtime_ms // 60000
+            self.counts_tree.insert("", "end", iid=str(index), values=(
+                count.plays, "★" * (count.rating // 2) + ("½" if count.rating % 2 else "") or "—",
+                count.title or Path(count.path).name, count.artist, count.album,
+                f"{minutes // 60}:{minutes % 60:02} h" if minutes >= 60 else f"{minutes} min"))
+        plays = sum(c.plays for c in counts)
+        rated = sum(1 for c in counts if c.rating)
+        self.counts_note.configure(text=f"{len(counts)} track(s) played or rated · {plays} plays · {rated} rated"
+                                   + (" · the first 5,000 are shown; Export has all" if len(counts) > 5000 else ""))
+        self.counts_export_btn.state(["!disabled"] if counts else ["disabled"])
+        self.status.configure(text="Read from the player's database; nothing was changed.")
+
+    def export_counts(self):
+        if not self.player_counts:
+            return
+        path = filedialog.asksaveasfilename(parent=self.win, title="Export the player's play counts to a new file",
+                                            defaultextension=".csv", filetypes=[("CSV", "*.csv"), ("JSON", "*.json")])
+        if path:
+            counts = list(self.player_counts)
+            self.run("Exporting play counts…", lambda: export_player_counts(counts, path),
+                     lambda _: self.status.configure(text="Play counts exported to a new file."), cancellable=False)
 
     def export(self):
         path = filedialog.asksaveasfilename(parent=self.win, title="Export local history to a new file", defaultextension=".json",

@@ -17,6 +17,7 @@ AFTER_SAVE = ("PodBox shows a change to a page the next time it is opened. A new
               "the player next connects to a computer, or after Settings > Library > Maintenance > Rebuild File "
               "Index.")
 KIND_LABELS = {"album": "Album notes", "person": "Biography", "other": "Other page"}
+ON, OFF = "☑", "☐"
 
 
 def album_tracks(folder: Path, cancel: threading.Event) -> list[tuple[int, int, str]]:
@@ -87,6 +88,7 @@ class NotesEditor(_Worker):
             menu.add_command(label=label_text, command=lambda p=piece: self.insert(p))
         if kind in ("album", "person") and artist:
             menu.add_separator()
+            menu.add_command(label="Opening of the Wikipedia article", command=self.insert_wikipedia)
             menu.add_command(label="Background text from TheAudioDB", command=self.insert_background)
         self.insert_btn["menu"] = menu
         self.insert_btn.pack(side="left")
@@ -164,6 +166,26 @@ class NotesEditor(_Worker):
         self.text.insert("insert", ("\n" if self.text.get("1.0", "end-1c").strip() else "") + template)
         self.schedule_check()
         self.status.configure(text=f"Added a section for each of {len(result)} track(s).", fg=C["muted"])
+
+    def insert_wikipedia(self) -> None:
+        from . import wiki_notes
+        kind = "album" if self.kind == "album" and self.album else "person"
+        artist, album = self.artist, self.album if kind == "album" else ""
+        self.start("Asking MusicBrainz and Wikipedia…", lambda: wiki_notes.look_up(kind, artist, album),
+                   self._wikipedia)
+
+    def _wikipedia(self, result: Any) -> None:
+        from . import wiki_notes
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Wikipedia lookup failed: {result}", fg=C["warn"])
+            return
+        if result.status != "found":
+            self.status.configure(text=f"Nothing inserted: {result.note or result.status}", fg=C["warn"])
+            return
+        self.text.insert("insert", wiki_notes.page_text(result))
+        self.schedule_check()
+        self.status.configure(text=f"Inserted the opening of \"{result.title}\" with its source line, which "
+                                   "Wikipedia's licence asks you to keep. Check it before saving.", fg=C["muted"])
 
     def insert_background(self) -> None:
         information = getattr(self.app, "online_information", None)
@@ -325,3 +347,231 @@ class NewPageDialog:
         kind, name = self.kind.get(), " ".join(self.name.get().split())
         self.win.destroy()
         self.on_open(relative, kind, name, self.folder.get())
+
+
+class WikiNotesDialog(_Worker):
+    """Pages from Wikipedia for the player's albums and album artists that have none, after a review."""
+
+    def __init__(self, app, device: Path, *, on_saved: Callable[[], None] = lambda: None):
+        from . import wiki_notes
+        self.wiki = wiki_notes
+        self.app, self.device, self.on_saved = app, Path(device), on_saved
+        self.running = False
+        self.cancel = threading.Event()
+        self.wanted: list = []
+        self.results: dict[str, Any] = {}
+        self.chosen: set[str] = set()
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Notes from Wikipedia")
+        self.win.geometry("980x680")
+        self.win.minsize(760, 500)
+        self.win.configure(bg=C["panel"])
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        body = tk.Frame(self.win, bg=C["panel"], padx=18, pady=16)
+        body.pack(fill="both", expand=True)
+        footer = tk.Frame(body, bg=C["panel"])
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.save_btn = ttk.Button(footer, text="Save selected pages", style="Accent.TButton", command=self.save)
+        self.save_btn.pack(side="left")
+        self.save_btn.state(["disabled"])
+        self.close_btn = ttk.Button(footer, text="Close", command=self.close)
+        self.close_btn.pack(side="right")
+        self.stop_btn = ttk.Button(footer, text="Stop", command=self.cancel.set)
+        self.stop_btn.pack(side="right", padx=8)
+        tk.Label(body, text="Notes from Wikipedia", bg=C["panel"], fg=C["text"], font=app.F.title).pack(anchor="w")
+        tk.Label(body, text="Lists the player's albums and album artists without a page. Look up finds each on "
+                            "MusicBrainz, follows its link to Wikipedia and takes the opening of the article (one "
+                            "request a second, only when you ask). Saved pages go to /Notes/Albums and /Notes/People "
+                            "with the source line Wikipedia's CC BY-SA licence asks for; no page is replaced. "
+                            "PodBox adds the track list and the pages that mention each one.",
+                 bg=C["panel"], fg=C["muted"], font=app.F.small, justify="left", anchor="w",
+                 wraplength=940).pack(fill="x", pady=(4, 8))
+        row = tk.Frame(body, bg=C["panel"])
+        row.pack(fill="x")
+        self.lookup_btn = ttk.Button(row, text="Look up selected (or all)", command=self.look_up)
+        self.lookup_btn.pack(side="left")
+        pane = tk.PanedWindow(body, orient="vertical", bg=C["panel"], sashwidth=6, bd=0)
+        pane.pack(fill="both", expand=True, pady=(8, 6))
+        box = tk.Frame(pane, bg=C["panel"])
+        self.tree = ttk.Treeview(box, columns=("save", "kind", "name", "result"), show="headings",
+                                 selectmode="extended", style="Health.Treeview")
+        for column, text, width in (("save", "Save", 50), ("kind", "Page", 100), ("name", "Name", 330),
+                                    ("result", "Wikipedia", 380)):
+            self.tree.heading(column, text=text)
+            self.tree.column(column, width=width, stretch=column in ("name", "result"),
+                             anchor="center" if column == "save" else "w")
+        scroll = ttk.Scrollbar(box, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda _: self.show_selected())
+        self.tree.bind("<Button-1>", self.on_click)
+        pane.add(box, stretch="always", minsize=200)
+        self.preview = tk.Text(pane, height=9, bg=C["input"], fg=C["text"], font=app.F.small, wrap="word",
+                               relief="flat", padx=8, pady=8, state="disabled")
+        pane.add(self.preview, minsize=90)
+        self.status = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=app.F.small, anchor="w",
+                               justify="left", wraplength=940)
+        self.status.pack(fill="x")
+        self.load()
+
+    def busy(self, on: bool) -> None:
+        self.lookup_btn.state(["disabled"] if on or not self.wanted else ["!disabled"])
+        self.save_btn.state(["disabled"] if on or not self.chosen else ["!disabled"])
+        self.stop_btn.state(["!disabled"] if on else ["disabled"])
+
+    def progress(self, text: str) -> None:
+        self.app.ui_queue.put(("ui_callback", (lambda: self.alive() and self.running and
+                                               self.status.configure(text=text), ())))
+
+    def load(self) -> None:
+        def work() -> Any:
+            pages = notes.read_pages(self.device, pc.scan_content(self.device, cancel=self.cancel).notes)
+            wanted, seen = [], set()
+            for artist, album in self.wiki.player_albums(self.device, cancel=self.cancel):
+                if artist.casefold() in ("various artists", "various") or pages.for_album(artist, album):
+                    pass
+                elif ("album", artist.casefold(), album.casefold()) not in seen:
+                    seen.add(("album", artist.casefold(), album.casefold()))
+                    wanted.append(self.wiki.Wanted("album", artist, album))
+                if artist.casefold() not in ("various artists", "various") and not pages.for_person(artist) \
+                        and ("person", artist.casefold()) not in seen:
+                    seen.add(("person", artist.casefold()))
+                    wanted.append(self.wiki.Wanted("person", artist))
+            return wanted
+
+        self.start("Reading the player's albums and pages…", work, self.loaded)
+
+    def loaded(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Could not read the player: {result}", fg=C["bad"])
+            return
+        self.wanted = result
+        self.render()
+        self.status.configure(text=f"{len(result)} album(s) and artist(s) without a page. Select some and look "
+                                   "them up, or look up all of them.", fg=C["muted"])
+        self.busy(False)
+
+    def key(self, item) -> str:
+        return f"{item.kind}:{item.name}"
+
+    def render(self) -> None:
+        selected = self.tree.selection()
+        self.tree.delete(*self.tree.get_children())
+        for item in self.wanted:
+            key = self.key(item)
+            found = self.results.get(key)
+            result = "" if found is None else (f"{found.title} · {len(found.text) // 100 / 10:g} KB"
+                                               if found.status == "found" else found.note or found.status)
+            mark = (ON if key in self.chosen else OFF) if found is not None and found.status == "found" else ""
+            self.tree.insert("", "end", iid=key, values=(mark, "Album notes" if item.kind == "album" else "Biography",
+                                                         item.name, result))
+        for iid in selected:
+            if self.tree.exists(iid):
+                self.tree.selection_add(iid)
+        self.save_btn.state(["!disabled"] if self.chosen and not self.running else ["disabled"])
+
+    def look_up(self) -> None:
+        keys = set(self.tree.selection())
+        wanted = [w for w in self.wanted if not keys or self.key(w) in keys]
+        wanted = [w for w in wanted if self.key(w) not in self.results or self.results[self.key(w)].status == "error"]
+        if not wanted:
+            self.status.configure(text="These have been looked up already.")
+            return
+        self.cancel.clear()
+        self.start(f"Looking up {len(wanted)} on MusicBrainz and Wikipedia…",
+                   lambda: self.wiki.look_up_all(wanted, cancel=self.cancel, progress=self.progress), self.looked_up)
+
+    def looked_up(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Lookup failed: {result}", fg=C["bad"])
+            return
+        for found in result.found:
+            key = f"{found.kind}:{found.name}"
+            self.results[key] = found
+            if found.status == "found":
+                self.chosen.add(key)
+        self.render()
+        count = sum(f.status == "found" for f in result.found)
+        text = f"Found articles for {count} of {len(result.found)}. Read each in the preview before saving."
+        self.status.configure(text=(result.stopped + " " if result.stopped else "Stopped. " if result.cancelled
+                                    else "") + text, fg=C["warn"] if result.stopped else C["muted"])
+
+    def on_click(self, event) -> None:
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) == "#1":
+            key = self.tree.identify_row(event.y)
+            found = self.results.get(key)
+            if found is not None and found.status == "found" and not self.running:
+                self.chosen.symmetric_difference_update({key})
+                self.render()
+
+    def show_selected(self) -> None:
+        selection = self.tree.selection()
+        found = self.results.get(selection[0]) if selection else None
+        text = self.wiki.page_text(found) if found is not None and found.status == "found" else \
+            (found.note if found is not None else "")
+        self.preview.configure(state="normal")
+        self.preview.delete("1.0", "end")
+        self.preview.insert("1.0", text)
+        self.preview.configure(state="disabled")
+
+    def save(self) -> None:
+        chosen = [self.results[k] for k in sorted(self.chosen) if k in self.results]
+        if not chosen or self.running:
+            return
+        if not messagebox.askyesno("Save pages", f"Save {len(chosen)} new page(s) to /Notes on the player?\n\n"
+                                   "Existing pages are never replaced.", parent=self.win):
+            return
+        device, wiki = self.device, self.wiki
+
+        def work() -> Any:
+            saved, skipped = [], []
+            for found in chosen:
+                try:
+                    relative = notes.new_page_path(found.kind, found.name)
+                except notes.NotesError as exc:
+                    skipped.append(f"{found.name}: {exc}")
+                    continue
+                if pc._existing(device, relative) is not None:
+                    skipped.append(f"{relative} exists")
+                    continue
+                try:
+                    notes.save_new(device.joinpath(*relative.lstrip("/").split("/")), wiki.page_text(found), device)
+                    saved.append(relative)
+                except (OSError, pc.ContentError, notes.NotesError) as exc:
+                    skipped.append(f"{relative}: {exc}")
+            return saved, skipped
+
+        self.start("Saving pages…", work, self.saved, lock=True)
+
+    def saved(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Saving failed: {result}", fg=C["bad"])
+            return
+        saved, skipped = result
+        self.app.log_app(f"Saved {len(saved)} notes page(s) from Wikipedia" + (f"; skipped {len(skipped)}"
+                                                                               if skipped else ""))
+        saved_keys = {pc.name_key(relative) for relative in saved}
+        done = set()
+        for found in self.results.values():
+            try:
+                if pc.name_key(notes.new_page_path(found.kind, found.name)) in saved_keys:
+                    done.add(f"{found.kind}:{found.name}")
+            except notes.NotesError:
+                pass
+        self.wanted = [w for w in self.wanted if self.key(w) not in done]
+        self.chosen -= done
+        self.render()
+        self.status.configure(text=f"Saved {len(saved)} page(s). " + (f"Skipped {len(skipped)}: " +
+                                                                     "; ".join(skipped[:3]) + ". " if skipped else "")
+                              + AFTER_SAVE, fg=C["warn"] if skipped else C["ok"])
+        self.on_saved()
+
+    def close(self) -> None:
+        self.cancel.set()
+        if self.running:
+            self.status.configure(text="Stopping…")
+            self.win.after(200, self.close)
+            return
+        self.win.destroy()

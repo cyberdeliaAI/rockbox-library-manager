@@ -442,8 +442,144 @@ def look_up(track: TrackLyrics, http=None) -> tuple[str, Optional[dict]]:
     return "not found", None
 
 
+# A line ending this long before the next starts gets an empty timed line after it, so the
+# player doesn't keep showing the last sung line through an instrumental gap (lyric_fetch.py).
+GAP_MS = 1500
+MAX_WORD_LINES = 4000
+
+
+def _stamp_ms(ms: int) -> str:
+    cs = max(0, int(ms)) // 10
+    return f"{cs // 6000:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _yaml_scalar(text: str) -> str:
+    """One scalar of the block YAML LRCLIB writes: plain, 'single' ('' escapes) or "double" (JSON escapes)."""
+    text = text.strip()
+    if text.startswith("'"):
+        if len(text) < 2 or not text.endswith("'"):
+            raise ValueError("unterminated scalar")
+        return text[1:-1].replace("''", "'")
+    if text.startswith('"'):
+        return json.loads(text)
+    if text[:1] in "[{&*!|>%@`":
+        raise ValueError("unsupported YAML")
+    return text
+
+
+def _closed(value: str) -> bool:
+    """Whether a quoted YAML scalar has its closing quote ('' and \\" are escapes inside)."""
+    value = value.strip()
+    body = value[1:]
+    if value[:1] == "'":
+        return (len(body) - len(body.rstrip("'"))) % 2 == 1
+    if value[:1] == '"':
+        inner = body[:-1]
+        return body.endswith('"') and (len(inner) - len(inner.rstrip("\\"))) % 2 == 0
+    return True
+
+
+def word_lines(lyricsfile) -> Optional[list[dict]]:
+    """LRCLIB's word timing (``lyricsfile``: block YAML of lines, each with text, start_ms, end_ms and
+    words with text and start_ms), read without a YAML library. Anything unexpected gives None, so the
+    line timing is used instead."""
+    if not isinstance(lyricsfile, str) or not lyricsfile.strip() or len(lyricsfile) > 4 * MAX_RECORD:
+        return None
+    lines: list[dict] = []
+    current: Optional[dict] = None
+    word: Optional[dict] = None
+    line_dash = word_dash = -1
+    in_words, section = False, ""
+    pending: Optional[tuple[dict, str, int]] = None     # (owner, text so far, indent of its key)
+    try:
+        for raw in lyricsfile.replace("\r\n", "\n").split("\n"):
+            if not raw.strip():
+                continue
+            indent = len(raw) - len(raw.lstrip(" "))
+            text = raw.strip()
+            if pending is not None:
+                owner, value, level = pending
+                if indent > level and (value[:1] in "'\"" and not _closed(value) or
+                                       value[:1] not in "'\"" and not text.startswith("- ") and ": " not in text):
+                    pending = (owner, value + " " + text, level)
+                    continue
+                owner["text"] = _yaml_scalar(pending[1])
+                pending = None
+            if indent == 0 and not (section == "lines" and text.startswith("- ")):
+                section = text.split(":", 1)[0]      # a top-level key; LRCLIB's list items sit at column 0
+                if section == "lines" and text != "lines:":
+                    return None
+                continue
+            if section != "lines":
+                continue
+            if text.startswith("- ") and (line_dash < 0 or indent == line_dash):
+                current, word, in_words, line_dash = {"words": []}, None, False, indent
+                lines.append(current)
+                if len(lines) > MAX_WORD_LINES:
+                    return None
+                text, indent = text[2:], indent + 2
+            elif text.startswith("- ") and current is not None and in_words and indent > line_dash:
+                word, word_dash = {}, indent
+                current["words"].append(word)
+                text, indent = text[2:], indent + 2
+            if current is None:
+                return None
+            key, colon, value = text.partition(":")
+            if not colon or " " in key.strip():
+                return None
+            key = key.strip()
+            if word is not None and indent == word_dash + 2:
+                owner = word
+            elif indent == line_dash + 2:
+                owner, word = current, None
+                if key == "words":
+                    in_words = True
+                    continue
+            else:
+                return None
+            if key in ("start_ms", "end_ms"):
+                owner[key] = int(value)
+            elif key == "text":
+                if value.strip()[:1] in "'\"" and not _closed(value) or value.strip()[:1] not in "'\"":
+                    pending = (owner, value.strip(), indent)
+                else:
+                    owner["text"] = _yaml_scalar(value)
+        if pending is not None:
+            pending[0]["text"] = _yaml_scalar(pending[1])
+    except (ValueError, json.JSONDecodeError):
+        return None
+    for line in lines:
+        if not isinstance(line.get("start_ms"), int) or any(
+                not isinstance(w.get("start_ms"), int) or not isinstance(w.get("text"), str) for w in line["words"]):
+            return None
+    return lines or None
+
+
+def word_synced_body(lyricsfile) -> Optional[str]:
+    """Word timing as the enhanced LRC PodBox reads: [line time]<word time>word<word time>word."""
+    lines = word_lines(lyricsfile)
+    if not lines:
+        return None
+    out = []
+    for i, line in enumerate(lines):
+        words = line["words"]
+        if words:
+            text = "".join(f"<{_stamp_ms(w['start_ms'])}>{w['text']}" for w in words)
+        else:
+            text = str(line.get("text") or "")
+        if "\n" in text or "\r" in text:
+            return None
+        out.append(f"[{_stamp_ms(line['start_ms'])}]{text.rstrip()}")
+        end = line.get("end_ms")
+        following = lines[i + 1]["start_ms"] if i + 1 < len(lines) else None
+        if end is not None and (following is None or following - end >= GAP_MS):
+            out.append(f"[{_stamp_ms(end)}]")
+    return "\n".join(out)
+
+
 def from_record(track: TrackLyrics, record: dict) -> Proposal:
-    synced = record["syncedLyrics"]
+    synced = (word_synced_body(record.get("lyricsfile")) if record.get("hasWordSync") else None) \
+        or record["syncedLyrics"]
     data = lrc_bytes(synced, title=track.title, artist=track.artist, album=track.album, by="LRCLIB")
     seconds = float(record.get("duration") or 0)
     match = (f"LRCLIB: {record.get('artistName') or '?'} – {record.get('trackName') or '?'}"

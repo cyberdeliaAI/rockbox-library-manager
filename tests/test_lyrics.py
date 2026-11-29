@@ -156,6 +156,33 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(lyrics.look_up(item, FakeHttp(get=record(syncedLyrics="[00:01.00]only one")))[0],
                          "plain only")
 
+    def test_word_timing_from_lrclib_is_kept_and_odd_yaml_falls_back(self):
+        lyricsfile = (
+            "version: '1.0'\nmetadata:\n  title: Song\n  duration_ms: 1000\nlines:\n"
+            "- text: Here we go again\n  start_ms: 1000\n  end_ms: 2500\n  words:\n"
+            "  - text: 'Here '\n    start_ms: 1000\n  - text: \"we \"\n    start_ms: 1200\n"
+            "  - text: 'go '\n    start_ms: 1400\n  - text: again\n    start_ms: 1600\n"
+            "- text: It's a long line that a YAML writer wrapped\n    onto a second line\n  start_ms: 6000\n"
+            "  end_ms: 7000\n  words:\n  - text: 'It''s '\n    start_ms: 6000\n"
+            "  - text: a long line that a YAML writer wrapped onto a second line\n    start_ms: 6100\n")
+        lines = lyrics.word_lines(lyricsfile)
+        self.assertEqual([w["text"] for w in lines[0]["words"]], ["Here ", "we ", "go ", "again"])
+        self.assertEqual(lines[1]["text"], "It's a long line that a YAML writer wrapped onto a second line")
+        body = lyrics.word_synced_body(lyricsfile)
+        self.assertEqual(body.splitlines()[:2], ["[00:01.00]<00:01.00>Here <00:01.20>we <00:01.40>go <00:01.60>again",
+                                                 "[00:02.50]"])
+        self.assertTrue(lyrics.parse_lrc(body).word_timed)
+        item = self.track_item()
+        proposal = lyrics.from_record(item, record(hasWordSync=True, lyricsfile=lyricsfile))
+        self.assertIn("<00:01.20>we ", proposal.data.decode("utf-8-sig"))
+        for broken in ("lines: [flow, style]\n", "lines:\n- text: x\n  start_ms: soon\n",
+                       "lines:\n- text: x\n  words:\n  - text: 'unterminated\n", "", None):
+            with self.subTest(broken=broken):
+                self.assertIsNone(lyrics.word_lines(broken))
+        plain = lyrics.from_record(item, record(hasWordSync=True, lyricsfile="lines: [flow]\n"))
+        self.assertEqual(lyrics.parse_lrc(plain.data.decode("utf-8-sig")).lines, [(1000, "First line"),
+                                                                                  (4500, "Second line")])
+
     def test_misses_are_remembered_privately_and_failures_stop_the_run(self):
         cache_path = self.base / "Local/lookups.json"
         cache = lyrics.LookupCache(cache_path)

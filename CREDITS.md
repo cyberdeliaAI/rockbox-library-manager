@@ -47,7 +47,11 @@ pinned PodBox revision and are distributed under GPL v2 with this application.
 `apps/plugins/lrcplayer.c`, © 2008-2009 Teruaki Kawashima) and the LRCLIB matching of
 `tools/fetch/lyric_fetch.py`; `notes.py` follows the page naming and matching of
 `apps-ipod/viewers/notes_viewer/notes_files.c` and `docs/podbox/notes-guide.md`.
-Lyrics lookups use the public [LRCLIB](https://lrclib.net) API only on request. `pbg.py` and `ebooks.py` are independent Python
+Lyrics lookups use the public [LRCLIB](https://lrclib.net) API only on request.
+`wiki_notes.py` writes the Wikipedia source line of `tools/fetch/notes_fetch.py`;
+its text comes, on request, from [Wikipedia](https://www.wikipedia.org) (CC BY-SA
+4.0) through [MusicBrainz](https://musicbrainz.org) and
+[Wikidata](https://www.wikidata.org) links. `pbg.py` and `ebooks.py` are independent Python
 readers written from PodBox's Arcade loader (`apps-ipod/games/arcade`, SDK
 `arcade/sdk`) and e-book readers (`apps-ipod/viewers/text_viewer`,
 `apps-ipod/files/book_index.c`) at the pinned revision, so the application

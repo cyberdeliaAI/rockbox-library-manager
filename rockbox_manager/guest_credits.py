@@ -26,14 +26,14 @@ class KnownArtists(frozenset):
         return super().__new__(cls, (name_key(value) for value in values))
 
 
-def guest_names(text: str, known_artists=()) -> list[str]:
-    """Return at most eight bounded guest names from the first credit marker."""
+def credit_run(text: str) -> str:
+    """The guest list after the first credit marker ("feat. A, B & C" -> "A, B & C"), or ""."""
     if len(text) > 4096:
-        return []  # Prose heuristics must not make large metadata block the UI.
+        return ""  # Prose heuristics must not make large metadata block the UI.
     text = text.split("\0", 1)[0]
     match = _MARKER.search(text)
     if match is None:
-        return []
+        return ""
     stack = []
     for char in text[:match.end()]:
         if char in "([":
@@ -50,7 +50,14 @@ def guest_names(text: str, known_artists=()) -> list[str]:
         pos = text.find(char, match.end(), end)
         if pos >= 0:
             end = pos
-    rest = text[match.end():end]
+    return text[match.end():end]
+
+
+def guest_names(text: str, known_artists=()) -> list[str]:
+    """Return at most eight bounded guest names from the first credit marker."""
+    rest = credit_run(text)
+    if not rest:
+        return []
     known = known_artists if isinstance(known_artists, KnownArtists) else KnownArtists(known_artists)
     out, rejected = [], 0
     while len(out) < 8 and rejected < 8:

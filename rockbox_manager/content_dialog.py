@@ -496,7 +496,8 @@ class PeopleDialog(_Worker):
                                    "Maintenance → Update Art Cache, or PodBox preparation → Prepare artwork cache.")
 
 
-ACTION_LABELS = {"add": "Add", "update": "Update", "remove": "Remove", "conflict": "Kept", "kept": "Kept",
+ACTION_LABELS = {"add": "Add", "update": "Update", "merge": "Merge", "rebase": "Record", "remove": "Remove",
+                 "conflict": "Kept", "kept": "Kept",
                  "present": "Present", "keep": "Up to date", "forget": "Forget"}
 
 
@@ -505,10 +506,12 @@ class SyncDialog(_Worker):
 
     ON, OFF = "☑", "☐"
 
-    def __init__(self, app, device: Path, *, library: str = "", on_done: Callable[[], None] = lambda: None):
+    def __init__(self, app, device: Path, *, library: str = "", on_done: Callable[[], None] = lambda: None,
+                 backups: Optional[Path] = None):
         from . import sync
         self.sync = sync
         self.app, self.device, self.on_done = app, Path(device), on_done
+        self.backups = Path(backups) if backups is not None else None
         self.running, self.plan, self.closing = False, None, False
         self.cancel = threading.Event()
         remembered, selection, last = sync.remembered(self.device)
@@ -562,6 +565,9 @@ class SyncDialog(_Worker):
         self.remove_var = tk.BooleanVar(value=selection.remove_unselected)
         ttk.Checkbutton(options, text="Remove music this app copied that is no longer selected",
                         variable=self.remove_var, command=self.selection_changed).pack(side="left", padx=(18, 0))
+        self.convert_var = tk.BooleanVar(value=selection.convert_hires)
+        ttk.Checkbutton(options, text="Convert hi-res FLAC to 16-bit / 44.1 kHz (FFmpeg)",
+                        variable=self.convert_var, command=self.selection_changed).pack(side="left", padx=(18, 0))
         panes = tk.Frame(body, bg=C["panel"])
         panes.pack(fill="both", expand=True)
         panes.columnconfigure(0, weight=3)
@@ -702,6 +708,7 @@ class SyncDialog(_Worker):
     def selection_changed(self) -> None:
         self.selection.everything = self.everything_var.get()
         self.selection.remove_unselected = self.remove_var.get()
+        self.selection.convert_hires = self.convert_var.get()
         self.refresh_marks()
         self.plan = None
         self.sync_btn.state(["disabled"])
@@ -713,11 +720,13 @@ class SyncDialog(_Worker):
         if library is None:
             return
         selection = self.sync.Selection(self.selection.everything, set(self.selection.albums),
-                                        set(self.selection.playlists), self.selection.remove_unselected)
+                                        set(self.selection.playlists), self.selection.remove_unselected,
+                                        self.selection.convert_hires)
+        ffmpeg = self.app.ffmpeg_path_var.get().strip() if hasattr(self.app, "ffmpeg_path_var") else ""
         self.cancel.clear()
         self.start("Comparing the library with the player…",
                    lambda: self.sync.plan_sync(self.device, library, selection, cancel=self.cancel,
-                                               progress=self._progress), self.reviewed)
+                                               progress=self._progress, ffmpeg=ffmpeg), self.reviewed)
 
     def _progress(self, text: str) -> None:
         def show() -> None:
@@ -736,7 +745,7 @@ class SyncDialog(_Worker):
             self.status.configure(text=str(result))
             return
         self.plan = result
-        order = {"remove": 0, "update": 1, "add": 2, "conflict": 3, "kept": 4, "present": 5}
+        order = {"remove": 0, "update": 1, "merge": 1, "rebase": 1, "add": 2, "conflict": 3, "kept": 4, "present": 5}
         shown = sorted((a for a in result.actions if a.kind in order), key=lambda a: (order[a.kind], a.player))
         for index, action in enumerate(shown[:5000]):
             self.changes.insert("", "end", iid=str(index), tags=("kept",) if action.kind in ("conflict", "kept") else (),
@@ -758,7 +767,8 @@ class SyncDialog(_Worker):
         self.cancel.clear()
         self.stop_btn.state(["!disabled"])
         self.start("Syncing… Keep the player connected.",
-                   lambda: self.sync.apply_sync(plan, cancel=self.cancel, progress=self._progress), self.applied,
+                   lambda: self.sync.apply_sync(plan, cancel=self.cancel, progress=self._progress,
+                                                backups=self.backups), self.applied,
                    lock=True)
 
     def applied(self, result: Any) -> None:
@@ -772,10 +782,174 @@ class SyncDialog(_Worker):
             self.app.log_app(f"Sync stopped: {result}")
         else:
             head = (f"{'Stopped' if result.cancelled else 'Synced'}: {result.added} added, {result.updated} updated, "
-                    f"{result.removed} removed.")
+                    f"{result.removed} removed" + (f", {result.merged} playlist(s) merged" if result.merged else "")
+                    + (f", {result.converted} converted" if result.converted else "")
+                    + (f", {len(result.skipped)} skipped" if result.skipped else "") + ".")
             self.summary.configure(text=head, fg=C["accent"])
-            self.status.configure(text=AFTER_COPY)
+            self.status.configure(text=(" ".join(result.skipped[:3]) + " " if result.skipped else "") + AFTER_COPY
+                                  + (f" The player's earlier playlist versions are backed up in {result.backup}."
+                                     if result.backup else ""))
             self.app.log_app(f"Sync with player: {head}")
         self.on_done()
         if self.closing:
             self.win.destroy()
+
+
+class KnownArtistsDialog(_Worker):
+    """Edit /.rockbox/library/user/known_artists.txt: names PodBox keeps whole in guest credits."""
+
+    def __init__(self, app, device: Path, *, backups: Path):
+        from . import people_art
+        self.people_art = people_art
+        self.app, self.device, self.backups = app, Path(device), Path(backups)
+        self.running, self.credits = False, []
+        self.cancel = threading.Event()
+        self.stamp: Optional[tuple[int, int]] = None
+        self.loaded = ""
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Known artists")
+        self.win.geometry("940x640")
+        self.win.configure(bg=C["panel"])
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        body = tk.Frame(self.win, bg=C["panel"], padx=18, pady=16)
+        body.pack(fill="both", expand=True)
+        footer = tk.Frame(body, bg=C["panel"])
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.save_btn = ttk.Button(footer, text="Save list", style="Accent.TButton", command=self.save)
+        self.save_btn.pack(side="left")
+        self.close_btn = ttk.Button(footer, text="Close", command=self.close)
+        self.close_btn.pack(side="right")
+        self.stop_btn = ttk.Button(footer, text="Stop", command=self.cancel.set)
+        self.stop_btn.pack(side="right", padx=8)
+        self.stop_btn.state(["disabled"])
+        tk.Label(body, text="Known artists", bg=C["panel"], fg=C["text"], font=app.F.title).pack(anchor="w")
+        tk.Label(body, text="PodBox reads guest credits (\"feat. …\") and cuts them at commas, & and \"and\", unless "
+                            "the name is an artist with albums on the player or is listed here, one name per line, "
+                            "spelt as in the tags (lines starting with # are notes). Find split credits reads every "
+                            "track's tags; tick the ones that are one name. The list applies after the next boot, or "
+                            "after switching Featured Artists off and on.",
+                 bg=C["panel"], fg=C["muted"], font=app.F.small, justify="left", anchor="w",
+                 wraplength=900).pack(fill="x", pady=(4, 8))
+        pane = tk.PanedWindow(body, orient="horizontal", bg=C["panel"], sashwidth=6, bd=0)
+        pane.pack(fill="both", expand=True)
+        left = tk.Frame(pane, bg=C["panel"])
+        tk.Label(left, text=f"/{'/'.join(people_art.KNOWN_ARTISTS)}", bg=C["panel"], fg=C["faint"],
+                 font=app.F.tiny, anchor="w").pack(fill="x")
+        self.text = tk.Text(left, bg=C["input"], fg=C["text"], insertbackground=C["text"], font=app.F.mono,
+                            wrap="none", relief="flat", padx=8, pady=8, undo=True, width=40)
+        self.text.pack(fill="both", expand=True)
+        pane.add(left, minsize=260)
+        right = tk.Frame(pane, bg=C["panel"])
+        row = tk.Frame(right, bg=C["panel"])
+        row.pack(fill="x")
+        self.find_btn = ttk.Button(row, text="Find split credits", command=self.find)
+        self.find_btn.pack(side="left")
+        self.add_btn = ttk.Button(row, text="Add selected to the list", command=self.add_selected)
+        self.add_btn.pack(side="left", padx=(7, 0))
+        self.tree = ttk.Treeview(right, columns=("credit", "read", "tracks"), show="headings", selectmode="extended",
+                                 style="Health.Treeview")
+        for column, text, width in (("credit", "Credit", 200), ("read", "PodBox reads", 220), ("tracks", "Tracks", 60)):
+            self.tree.heading(column, text=text)
+            self.tree.column(column, width=width, stretch=column != "tracks")
+        self.tree.pack(fill="both", expand=True, pady=(6, 0))
+        pane.add(right, minsize=320)
+        self.status = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=app.F.small, anchor="w",
+                               justify="left", wraplength=900)
+        self.status.pack(fill="x", pady=(6, 0))
+        try:
+            self.loaded, self.stamp = people_art.read_known_artists(self.device)
+        except (pc.ContentError, OSError) as exc:
+            self.readable = False
+            self.text.configure(state="disabled")
+            self.save_btn.state(["disabled"])
+            self.status.configure(text=str(exc), fg=C["warn"])
+        else:
+            self.readable = True
+            self.text.insert("1.0", self.loaded or "# Names PodBox should keep whole in guest credits\n")
+            self.text.edit_modified(False)
+            self.status.configure(text=f"{len(people_art.known_names(self.loaded))} name(s) listed." if self.stamp
+                                  else "The player has no known_artists.txt yet; saving creates it.")
+
+    def busy(self, on: bool) -> None:
+        for button in (self.find_btn, self.add_btn, self.save_btn):
+            button.state(["disabled"] if on or button is self.save_btn and not self.readable else ["!disabled"])
+        self.stop_btn.state(["!disabled"] if on else ["disabled"])
+        if self.readable:
+            self.text.configure(state="disabled" if on else "normal")
+
+    def progress(self, text: str) -> None:
+        self.app.ui_queue.put(("ui_callback", (lambda: self.alive() and self.running and
+                                               self.status.configure(text=text), ())))
+
+    def find(self) -> None:
+        self.cancel.clear()
+        extra = self.people_art.known_names(self.text.get("1.0", "end-1c"))
+
+        def work() -> Any:
+            tracks = self.people_art.player_tracks(self.device, cancel=self.cancel, progress=self.progress)
+            return self.people_art.split_credits(tracks, extra)
+
+        self.start("Reading the player's tags…", work, self.found)
+
+    def found(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Could not read the player: {result}", fg=C["bad"])
+            return
+        self.credits = result
+        self.tree.delete(*self.tree.get_children())
+        for index, credit in enumerate(result):
+            self.tree.insert("", "end", iid=str(index), values=(credit.text, " · ".join(credit.parts), credit.tracks))
+        self.status.configure(text=f"{len(result)} credit(s) PodBox reads as several people. Select the ones that "
+                                   "are one name and add them; the others are really several guests.", fg=C["muted"])
+
+    def add_selected(self) -> None:
+        chosen = [self.credits[int(i)].text for i in self.tree.selection()]
+        present = {name.casefold() for name in self.people_art.known_names(self.text.get("1.0", "end-1c"))}
+        new = [name for name in dict.fromkeys(chosen) if name.casefold() not in present]
+        if not new:
+            self.status.configure(text="Select credits that aren't listed yet.", fg=C["warn"])
+            return
+        current = self.text.get("1.0", "end-1c")
+        self.text.insert("end", ("" if not current or current.endswith("\n") else "\n") + "\n".join(new) + "\n")
+        self.status.configure(text=f"Added {len(new)} name(s). Review the list, then save it.", fg=C["muted"])
+
+    def save(self) -> None:
+        value = self.text.get("1.0", "end-1c")
+        before = self.people_art.known_names(self.loaded)
+        after = self.people_art.known_names(value)
+        if value == self.loaded or (not self.stamp and not after):
+            self.status.configure(text="No changes to save.", fg=C["muted"])
+            return
+        added = [n for n in after if n.casefold() not in {b.casefold() for b in before}]
+        removed = [n for n in before if n.casefold() not in {a.casefold() for a in after}]
+        detail = "\n".join([f"+ {n}" for n in added[:15]] + [f"− {n}" for n in removed[:15]]) or "Comments changed."
+        backup = f"\n\nThe current file is first copied to a verified backup in\n{self.backups}" if self.stamp else ""
+        if not messagebox.askyesno("Save known artists", f"Save {len(after)} name(s) to the player?\n\n{detail}"
+                                   + backup, parent=self.win):
+            return
+        stamp = self.stamp
+        self.start("Saving…", lambda: (self.people_art.save_known_artists(self.device, value, stamp, self.backups),
+                                       self.people_art.read_known_artists(self.device)), self.saved, lock=True)
+
+    def saved(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Not saved: {result}", fg=C["bad"])
+            return
+        backup, (self.loaded, self.stamp) = result
+        self.text.edit_modified(self.text.get("1.0", "end-1c") != self.loaded)
+        self.app.log_app("Saved known_artists.txt on the player" + (f"; backup: {backup}" if backup else ""))
+        self.status.configure(text="Saved. PodBox reads it at the next boot, or after switching Featured Artists "
+                                   "off and on.", fg=C["ok"])
+
+    def close(self) -> None:
+        self.cancel.set()
+        if self.running:
+            self.status.configure(text="Stopping…")
+            self.win.after(200, self.close)
+            return
+        if str(self.text.cget("state")) == "normal" and self.text.edit_modified() and \
+                self.text.get("1.0", "end-1c") != self.loaded and \
+                not messagebox.askyesno("Close", "Close without saving your changes?", parent=self.win):
+            return
+        self.win.destroy()

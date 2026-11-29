@@ -46,7 +46,10 @@ days, or at once with **Ask again about tracks LRCLIB didn't have**.
 Every result is listed for review: select a track to read the lyrics and the
 match, and untick wrong ones. **Save selected** writes `<track>.lrc` beside each
 track as UTF-8 with a byte-order mark, with `[ti:]`, `[ar:]`, `[al:]` and `[by:]`
-lines. Each file is written under a hidden name, verified and renamed. A track
+lines. Where LRCLIB has word timing, each word keeps its time
+(`[00:01.00]<00:01.00>Here <00:01.20>we…`), which PodBox's **Highlight Sung Words**
+shows; an empty timed line marks a gap of 1.5 seconds or more, as `fetch_pb` does.
+Word timing that can't be read safely falls back to the line timing. Each file is written under a hidden name, verified and renamed. A track
 that changed, or gained a lyrics file, since it was checked is skipped, and no
 existing file of the same name (in any case) is ever replaced. On the player the
 hidden file is listed in the recovery journal first, so an interruption is
@@ -90,6 +93,26 @@ it, and which pages PodBox's `fetch_pb notes` wrote (editing one makes it yours;
 and opens the editor; **Edit…** (or a double click) opens a page; **Remove…**
 moves it into a verified local backup first.
 
+### From Wikipedia
+
+**Notes → From Wikipedia…** lists the player's albums (one track's tags per album
+folder) and album artists that have no page. **Look up** (the selected rows, or
+all) finds each on MusicBrainz with a close match on both artist and title
+(preferring the album over a single or a live album; an artist name several
+MusicBrainz artists share is left for you to write), follows MusicBrainz's link
+to Wikidata and from there to the English Wikipedia article, and takes the
+article's opening section. MusicBrainz allows one request a second; when it is
+busy, the lookup waits once and asks again, and three failures in a row stop it.
+Nothing is fetched before you ask, and no contact details are sent.
+
+Select a row to read the page, untick the ones you don't want, then **Save
+selected pages**: albums go to `/Notes/Albums/<Artist> - <Album>.md` and artists to
+`/Notes/People/<Name>.md`, each ending with the line PodBox's `fetch_pb notes`
+writes, `*Adapted from Wikipedia, "<Title>", <address>, CC BY-SA 4.0.*`, which the
+licence requires when a page is passed on. Pages are cut at about 8 KB, at a
+paragraph. Existing pages are never replaced; PodBox adds the track list and the
+pages that mention each one.
+
 ### Beside the music
 
 **Liner notes…** on a selected album, or in **Album details…**, edits that
@@ -109,6 +132,8 @@ each paragraph on one line; each line is a line on the player. **Insert** adds:
   track's section opens with it on the player.
 * PodBox's pieces: `{{tracks}}`, `{{albums}}`, `{{mentions}}`, `{{contents}}` and
   the album line `[{{artist}}] · {{year}} · {{genre}}`.
+* **Opening of the Wikipedia article** for the album or artist, fetched only when
+  chosen (below), with the source line Wikipedia's licence asks you to keep.
 * **Background text from TheAudioDB** for the album or artist, fetched only when
   chosen, with a line naming its source.
 
@@ -126,10 +151,9 @@ Maintenance > Rebuild File Index**.
 
 ## Limits
 
-* Word timing from LRCLIB's newer word-synced data is not used; the `.lrc` files
-  have line timing (word timing already in tags or files is kept).
 * SYLT frames are not written, and lyrics are never embedded in music files.
-* Pages are not fetched from Wikipedia; PodBox's `fetch_pb notes` does that, and
-  its pages are shown and can be edited here.
+* Wikipedia pages hold the article's opening only. PodBox's `fetch_pb notes` adds
+  background sections, personnel credits and pages for producers and band
+  members; its pages are shown and can be edited here.
 * An album's page beside the music is matched by folder on the player; the
   **Notes** tab names the page each album folder gives, not the album it plays.

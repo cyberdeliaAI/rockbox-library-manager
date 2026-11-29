@@ -75,6 +75,21 @@
   track from the tags, PodBox's pieces and, on request, TheAudioDB text with its
   source, and checks PodBox's limits. New pages never replace a file; edits are
   saved only if the page is unchanged since it was opened, after a verified backup.
+- Keep LRCLIB's word timing in new `.lrc` files (enhanced LRC, read by PodBox's
+  Highlight Sung Words), falling back to line timing when it can't be read.
+- Add **From Wikipedia…** to the Notes tab and the page editor: the opening of an
+  album's or artist's Wikipedia article, found through MusicBrainz and Wikidata,
+  only on request, with Wikipedia's CC BY-SA source line; pages are reviewed and
+  saved as new files only.
+- Add **Known artists…**: edit `/.rockbox/library/user/known_artists.txt` with
+  suggestions for guest credits PodBox splits into several names, saved after a
+  review with a verified backup.
+- Sync merges a playlist edited on both the player and this computer, keeping the
+  player's additions and removals in later syncs too, after a verified backup of
+  the player's version; it can also convert hi-res FLAC to 16-bit / 44.1 kHz on
+  the way with the verified media conversion.
+- Read and export the play counts, ratings and play time kept by the player's
+  database in **Listening history → On the player**.
 
 ## 1.6.0-beta.1
 

@@ -158,3 +158,36 @@ class ListeningTests(unittest.TestCase):
             self.log.write_text(header+log_line())
             with self.assertRaises(ValueError):
                 preview_log(self.log)
+
+
+class PlayerCountTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+
+    def test_counts_come_from_the_players_database_without_changing_it(self):
+        from rockbox_manager.listening import export_player_counts, read_player_counts
+        from test_rockbox_database import make_device
+        device, _ = make_device(self.base)
+        before = {p.name: p.read_bytes() for p in (device / ".rockbox").iterdir()}
+        counts = read_player_counts(device)
+        self.assertEqual([(c.title, c.artist, c.plays, c.rating, c.playtime_ms) for c in counts],
+                         [("Track 1", "Other", 43, 7, 1200000), ("Track 0", "Old Artist", 42, 7, 1200000)])
+        self.assertEqual({p.name: p.read_bytes() for p in (device / ".rockbox").iterdir()}, before)
+        layout = self.base / "PodBox"
+        (layout / ".rockbox/library/database").mkdir(parents=True)
+        for name, data in before.items():
+            if name.startswith("database_"):
+                (layout / ".rockbox/library/database" / name).write_bytes(data)
+        self.assertEqual(len(read_player_counts(layout)), 2, "PodBox keeps its database in library/database")
+        with self.assertRaisesRegex(ValueError, "No database"):
+            read_player_counts(self.base / "Empty")
+        out = self.base / "counts.csv"
+        export_player_counts(counts, out)
+        self.assertEqual(out.read_text(encoding="utf-8").splitlines()[0],
+                         "path,artist,album,title,plays,rating,playtime_ms,lastplayed")
+        with self.assertRaises(FileExistsError):
+            export_player_counts(counts, out)
+        export_player_counts(counts, self.base / "counts.json")
+        self.assertEqual(json.loads((self.base / "counts.json").read_text())[0]["plays"], 43)

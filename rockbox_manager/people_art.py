@@ -113,18 +113,92 @@ def existing_pictures(device: Path) -> dict[str, str]:
     return found
 
 
+KNOWN_ARTISTS = (".rockbox", "library", "user", "known_artists.txt")   # library_files.h
+MAX_KNOWN_BYTES = 256 * 1024
+
+
+def known_artists_path(device: Path) -> Path:
+    return Path(device).joinpath(*KNOWN_ARTISTS)
+
+
+def known_names(text: str) -> list[str]:
+    """Names as db_featured.c read_known_artists() reads them: a BOM dropped, # lines and blanks skipped."""
+    return [line.strip(" \t\r") for line in text.lstrip("\ufeff").split("\n")
+            if line.strip(" \t\r") and not line.lstrip(" \t").startswith("#")]
+
+
+def read_known_artists(device: Path) -> tuple[str, Optional[tuple[int, int]]]:
+    """The player's known_artists.txt and the stamp to check before saving over it; ("", None) if absent."""
+    path = known_artists_path(device)
+    if path.is_symlink() or path.exists() and not path.is_file():
+        raise ContentError("known_artists.txt is not a regular file; edit it on the player instead.")
+    if not path.exists():
+        return "", None
+    stamp = (path.stat().st_size, path.stat().st_mtime_ns)
+    data = path.read_bytes()
+    if len(data) > MAX_KNOWN_BYTES:
+        raise ContentError("known_artists.txt is larger than 256 KB; edit it in a text editor.")
+    try:
+        return data.decode("utf-8-sig").replace("\r\n", "\n"), stamp
+    except UnicodeDecodeError:
+        raise ContentError("known_artists.txt isn't UTF-8 text; edit it in a text editor so no names change.") \
+            from None
+
+
+def save_known_artists(device: Path, text: str, stamp: Optional[tuple[int, int]], backups: Path) -> Optional[Path]:
+    """Write the reviewed list: a new file, or the old one replaced only if unchanged, after a local backup.
+
+    This is the one file in /.rockbox/library the app writes: PodBox's guide asks owners to keep it."""
+    from .player_content import replace_file, write_new_file
+    device = Path(device)
+    folder = known_artists_path(device).parent
+    if not folder.is_dir() or folder.is_symlink():
+        raise ContentError("This player has no /.rockbox/library/user folder; start PodBox on it once first.")
+    data = (text.replace("\r\n", "\n").rstrip("\n") + "\n").encode("utf-8")
+    if len(data) > MAX_KNOWN_BYTES:
+        raise ContentError("The list is larger than 256 KB.")
+    if stamp is None:
+        write_new_file(known_artists_path(device), data, device)
+        return None
+    return replace_file(known_artists_path(device), data, stamp, backups, device)
+
+
 def _known_artists(device: Path) -> list[str]:
-    path = Path(device) / ".rockbox/library/user/known_artists.txt"
-    if not path.is_file() or path.is_symlink():
+    try:
+        return known_names(read_known_artists(device)[0])
+    except (ContentError, OSError):
         return []
-    with path.open("rb") as fp:
-        text = fp.read(256 * 1024).decode("utf-8", "replace")
-    return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
 
 
-def people_needed(device: Path, *, books: Optional[list] = None, cancel: Optional[threading.Event] = None,
-                  progress: Progress = lambda _: None) -> list[Person]:
-    """Read every track's artist, album artist and title on the player; never writes."""
+@dataclass
+class SplitCredit:
+    """A guest credit PodBox reads as several people, e.g. "Earth, Wind & Fire" as three."""
+    text: str
+    parts: list[str]
+    tracks: int = 0
+    example: str = ""
+
+
+def split_credits(tracks: list[tuple[str, str, str]], extra_known=()) -> list[SplitCredit]:
+    """Credits after "feat." and the like that PodBox cuts into several names, most frequent first."""
+    names = {albumartist or artist for artist, albumartist, _ in tracks if albumartist or artist} | set(extra_known)
+    known = guest_credits.KnownArtists(names)
+    found: dict[str, SplitCredit] = {}
+    for artist, _albumartist, title in tracks:
+        for text in (title, artist):
+            run = " ".join(guest_credits.credit_run(text).split())
+            if not run:
+                continue
+            parts = guest_credits.guest_names(text, known)
+            if len(parts) > 1:
+                credit = found.setdefault(guest_credits.name_key(run), SplitCredit(run, parts, 0, text))
+                credit.tracks += 1
+    return sorted(found.values(), key=lambda c: (-c.tracks, c.text.casefold()))
+
+
+def player_tracks(device: Path, *, cancel: Optional[threading.Event] = None,
+                  progress: Progress = lambda _: None) -> list[tuple[str, str, str]]:
+    """(artist, album artist, title) of every track on the player; reads tags only."""
     from mutagen import File as MutagenFile
 
     from .tags import values_from_audio
@@ -157,7 +231,16 @@ def people_needed(device: Path, *, books: Optional[list] = None, cancel: Optiona
             except Exception:
                 continue
             tracks.append(tuple((values.get(k) or [""])[0] for k in ("artist", "albumartist", "title")))
-    names = {a for t in tracks for a in t[:2] if a} | set(_known_artists(device))
+    return tracks
+
+
+def people_needed(device: Path, *, books: Optional[list] = None, cancel: Optional[threading.Event] = None,
+                  progress: Progress = lambda _: None) -> list[Person]:
+    """Read every track's artist, album artist and title on the player; never writes."""
+    tracks = player_tracks(device, cancel=cancel, progress=progress)
+    # PodBox knows a track's album artist (its artist when that is empty), as tagcache.c fills it.
+    names = {albumartist or artist for artist, albumartist, _ in tracks if albumartist or artist} | \
+        set(_known_artists(device))
     known = guest_credits.KnownArtists(names)
     people: dict[str, Person] = {}
 

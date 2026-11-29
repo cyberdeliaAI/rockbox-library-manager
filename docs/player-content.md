@@ -132,7 +132,15 @@ Rules that keep your player safe:
   Files that Sync did not copy are never changed or removed; when such a file is
   in the way, it is kept and reported.
 * A copied file is **updated** only when its source changed and the player copy
-  is unchanged. If both changed, the player copy is kept.
+  is unchanged. If both changed, the player copy is kept, except for playlists:
+* A playlist edited on the player is **merged** when it also changed on this
+  computer: the new list, without the entries removed on the player and with the
+  entries added there (placed after their neighbours), with this computer's order
+  otherwise. The player's version is first copied to a verified local backup.
+  Entries added on the player stay in later syncs too, because each merge starts
+  from this computer's list at the previous sync. When the player already has a
+  changed list, the review shows **Record**: nothing is written except that list
+  in the manifest, so later merges start from it.
 * **Removing** is off by default. When on, it removes only unchanged copies whose
   source still exists on this computer (deselected). A copy whose source was
   deleted on this computer stays on the player. If more than half of the copied
@@ -154,9 +162,20 @@ Rules that keep your player safe:
   so later reviews do not read every tag again.
 
 Sync places albums like **Add to player** (`/Music/<Album artist>/<Album>`, disc
-folders kept) and writes generated playlists to `/Playlists`. It does not convert
-audio, merge playlists edited on the player (an edited player playlist is kept)
-or copy play counts back.
+folders kept) and writes generated playlists to `/Playlists`.
+
+**Convert hi-res FLAC to 16-bit / 44.1 kHz** converts FLAC with more than 16 bits
+or 44.1 kHz on the way, using FFmpeg (set in Settings) and the same verified
+conversion as **Prepare media…**: tags and pictures are kept, and the duration,
+format and a full decode are checked. The conversion happens in a local
+temporary folder; the library's files are never changed. Files with more than two
+channels, an embedded cuesheet or application data are copied as they are. The
+review counts the converted size generously (dither noise hardly compresses), so
+"fits" stays true. A file whose conversion fails is not copied and is reported;
+the rest of the sync goes on. The
+review shows each conversion; turning the option off later copies the originals
+again. Play counts kept by the player can be read and exported in **Listening
+history → On the player**.
 
 ## People pictures
 
@@ -178,11 +197,25 @@ under a hidden name and renamed. Existing pictures are never replaced. Afterward
 run **Settings → Library → Maintenance → Update Art Cache** on the player, or
 **PodBox preparation… → Prepare artwork cache**.
 
+## Known artists
+
+PodBox cuts a guest credit such as `feat. Earth, Wind & Fire` at commas, `&` and
+"and", unless the name is an artist with albums on the player or is listed in
+`/.rockbox/library/user/known_artists.txt`. **Player → Known artists…** edits that
+file: **Find split credits** reads every track's tags (nothing is written) and
+lists credits PodBox reads as several people with how often they occur; select
+the ones that are one name and add them. **Save list** shows the names added and
+removed, creates the file or replaces it only if it hasn't changed since it was
+opened, after a verified local backup. It is read the way the player reads it (a
+byte-order mark and `#` lines ignored) and is the one file in `/.rockbox/library`
+the application writes, because PodBox's guide asks owners to keep it. The list
+applies after the next boot, or after switching Featured Artists off and on.
+
 ## Limits
 
 * Format checks follow PodBox's source at the pinned revision; they do not
   prove that every game runs or every book renders on the device.
 * DRM in EPUB files is reported as *probably DRM-protected* from
   `META-INF/encryption.xml`/`rights.xml`; PodBox itself does not check it.
-* Lossy conversion while copying is not offered; use **Prepare media…** for
-  hi-res FLAC first.
+* Lossy conversion while copying is not offered; Sync converts only hi-res FLAC
+  to 16-bit FLAC, when asked.

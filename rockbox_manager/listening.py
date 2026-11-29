@@ -323,3 +323,67 @@ class ListeningStore:
                 fp.write("\n]\n")
             fp.flush()
             os.fsync(fp.fileno())
+
+
+# ----------------------------------------------------------------------------------------------
+# Play counts kept by the player's database (read-only)
+# ----------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PlayerCount:
+    path: str
+    artist: str
+    album: str
+    title: str
+    plays: int
+    rating: int          # 0-10, two per star
+    playtime_ms: int     # total time played
+    lastplayed: int      # the database's play serial: larger is more recent, not a time
+
+
+def read_player_counts(device) -> list[PlayerCount]:
+    """Play counts, ratings and play time from the player's database (PodBox's library/database, else
+    Rockbox's .rockbox), most played first. Reads the files only; nothing on the player changes."""
+    from . import rockbox_database as database
+    device = Path(device)
+    for folder in (device / ".rockbox" / "library" / "database", device / ".rockbox"):
+        if folder.is_dir() and not folder.is_symlink() and (folder / database.MASTER).is_file():
+            break
+    else:
+        raise ValueError("No database was found on the player. Let it build its database first.")
+    names = [p for p in folder.iterdir() if database.DB_NAME.fullmatch(p.name)]
+    if sum(p.stat().st_size for p in names) > database.MAX_TOTAL_BYTES:
+        raise ValueError("The database is larger than 512 MiB.")
+    try:
+        db = database.TagDatabase.parse({p.name: database._read_regular(p) for p in names})
+    except database.DatabaseError as exc:
+        raise ValueError(f"The player's database can't be read: {exc}") from None
+
+    def text(row, tag):
+        value = db.text(row, tag)
+        return "" if value == "<Untagged>" else value
+
+    counts = [PlayerCount(text(row, 4), text(row, 0), text(row, 1), text(row, 3), max(0, row[15]),
+                          max(0, min(10, row[16])), max(0, row[17]), max(0, row[18]))
+              for row in db.rows if not row[23] & 1 and (row[15] > 0 or row[16] > 0)]
+    return sorted(counts, key=lambda c: (-c.plays, -c.lastplayed, c.path.casefold()))
+
+
+def export_player_counts(counts: list[PlayerCount], path) -> None:
+    """A new CSV or JSON file of the player's counts; never overwrites a file."""
+    path = Path(path)
+    if path.suffix.lower() not in (".json", ".csv"):
+        raise ValueError("Choose a new .json or .csv file.")
+    fields = list(PlayerCount.__dataclass_fields__)
+    with path.open("x", encoding="utf-8", newline="") as fp:
+        if path.suffix.lower() == ".csv":
+            writer = csv.writer(fp)
+            writer.writerow(fields)
+            for count in counts:
+                # Spreadsheet programs can execute formula-like text on open.
+                writer.writerow([("'" + v if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r"))
+                                  else v) for v in asdict(count).values()])
+        else:
+            json.dump([asdict(c) for c in counts], fp, ensure_ascii=False, indent=1)
+            fp.write("\n")
+        fp.flush()
+        os.fsync(fp.fileno())

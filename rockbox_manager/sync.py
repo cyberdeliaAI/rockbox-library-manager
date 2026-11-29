@@ -8,7 +8,12 @@ player and lists additions, updates, removals and files that are kept:
 
 * Files this application did not copy are never changed or removed.
 * A copied file is updated only when its source changed and the player copy is
-  unchanged; when both changed, the player copy is kept.
+  unchanged; when both changed, the player copy is kept. A playlist changed on
+  both sides is merged instead: the player's additions and removals are applied
+  to the new list, after a verified local backup of the player's version.
+* Optionally, hi-res FLAC (more than 16 bits or 44.1 kHz, stereo or mono) is
+  converted to 16-bit / 44.1 kHz on the way, with FFmpeg and media preparation's
+  verified conversion; the library's files are never changed.
 * Removing is optional and only removes unchanged copies whose source still
   exists on this computer (deselected). A source deleted on this computer keeps
   its player copy. When the library looks unavailable, nothing is removed.
@@ -23,6 +28,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import threading
 import time
 import uuid
@@ -50,17 +56,18 @@ class Selection:
     albums: set[str] = field(default_factory=set)      # library-relative POSIX folder paths
     playlists: set[str] = field(default_factory=set)   # library-relative POSIX playlist files
     remove_unselected: bool = False
+    convert_hires: bool = False
 
     def to_json(self) -> dict:
         return {"everything": self.everything, "albums": sorted(self.albums), "playlists": sorted(self.playlists),
-                "remove_unselected": self.remove_unselected}
+                "remove_unselected": self.remove_unselected, "convert_hires": self.convert_hires}
 
     @classmethod
     def from_json(cls, data) -> "Selection":
         data = data if isinstance(data, dict) else {}
         strings = lambda key: {v for v in data.get(key, []) if isinstance(v, str)}  # noqa: E731
         return cls(bool(data.get("everything")), strings("albums"), strings("playlists"),
-                   bool(data.get("remove_unselected")))
+                   bool(data.get("remove_unselected")), bool(data.get("convert_hires")))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -151,7 +158,7 @@ def _append_log(device: Path, step: dict) -> None:
 # ----------------------------------------------------------------------------------------------
 @dataclass
 class Action:
-    kind: str                 # add | update | remove | keep | present | conflict | kept
+    kind: str                 # add | update | merge | remove | keep | rebase | present | conflict | kept | forget
     player: str               # player-relative path
     source: Optional[Path] = None
     size: int = 0
@@ -159,6 +166,11 @@ class Action:
     payload: Optional[bytes] = None   # generated playlist content
     record_kind: str = "track"
     stamp: Optional[tuple[int, int]] = None
+    entries: Optional[list[str]] = None          # a playlist's player paths as written to the player
+    source_entries: Optional[list[str]] = None   # the same playlist's list on this computer: the next merge's base
+    source_sha256: Optional[str] = None           # that list as rendered, to see whether it changed
+    player_stamp: Optional[tuple[int, int]] = None   # a merged playlist's player copy as reviewed
+    convert: bool = False                         # hi-res FLAC converted on the way
 
 
 @dataclass
@@ -171,6 +183,7 @@ class SyncPlan:
     manifest: dict
     warnings: list[str]
     refresh: dict = field(default_factory=dict)   # player path -> (size, mtime_ns) re-verified by hash
+    ffmpeg: str = ""                              # the FFmpeg executable, when tracks are converted
 
     def of(self, *kinds: str) -> list[Action]:
         return [a for a in self.actions if a.kind in kinds]
@@ -179,7 +192,7 @@ class SyncPlan:
     def needed(self) -> int:
         old = self.manifest.get("files", {})
         grow = sum(a.size for a in self.of("add")) + sum(max(0, a.size - old.get(a.player, {}).get("player_size", 0))
-                                                         for a in self.of("update"))
+                                                         for a in self.of("update", "merge"))
         return grow - sum(a.size for a in self.of("remove"))
 
     @property
@@ -188,15 +201,17 @@ class SyncPlan:
 
     @property
     def changes(self) -> bool:
-        return bool(self.of("add", "update", "remove"))
+        return bool(self.of("add", "update", "merge", "remove", "rebase"))
 
     def summary(self) -> str:
         from .common import format_bytes
         parts = []
-        for kind, word in (("add", "to add"), ("update", "to update"), ("remove", "to remove")):
+        for kind, word in (("add", "to add"), ("update", "to update"), ("merge", "to merge"), ("remove", "to remove")):
             actions = self.of(kind)
             if actions:
                 parts.append(f"{len(actions)} {word} ({format_bytes(sum(a.size for a in actions))})")
+        if self.of("rebase"):
+            parts.append(f"{len(self.of('rebase'))} playlist(s) to record")
         kept = self.of("conflict", "kept")
         text = " · ".join(parts or ["Up to date"])
         text += f" · {'fits' if self.fits else 'does not fit'} ({format_bytes(self.free)} free)"
@@ -323,43 +338,167 @@ def _unchanged(existing: Path, record: dict, refresh: dict, player: str) -> bool
     return False
 
 
+def merge_entries(base: list[str], player: list[str], computer: list[str]) -> list[str]:
+    """Three-way merge of playlist entries: the new list from this computer, without the entries the
+    player removed since the last sync, with the entries the player added after their neighbours."""
+    key = pc.name_key
+    base_keys, player_keys = {key(e) for e in base}, {key(e) for e in player}
+    removed = base_keys - player_keys
+    result = [e for e in computer if key(e) not in removed]
+    present = {key(e) for e in result}
+    for index, entry in enumerate(player):
+        if key(entry) in base_keys or key(entry) in present:
+            continue
+        position = 0
+        for previous in reversed(player[:index]):
+            if key(previous) in present:
+                position = next(i for i, e in enumerate(result) if key(e) == key(previous)) + 1
+                break
+        result.insert(position, entry)
+        present.add(key(entry))
+    return result
+
+
+def _player_entries(device: Path, existing: Path, player: str) -> list[str]:
+    lines = playlists._lines(playlists._read_text(existing))
+    return [e for e in (playlists.player_entry(device, player, line) for line in lines) if e]
+
+
+def hires(path: Path) -> str:
+    """Why a FLAC would be converted ("24-bit / 96 kHz"), or "" if it stays as it is."""
+    from . import media_tools
+    if path.suffix.casefold() != ".flac":
+        return ""
+    try:
+        info = media_tools.audio_info(path)
+    except (media_tools.MediaError, OSError):
+        return ""
+    if info["channels"] > 2 or not (info["bits"] > 16 or info["rate"] > 44100):
+        return ""
+    try:
+        from mutagen.flac import FLAC
+        if any(b.code not in (0, 1, 3, 4, 6) for b in FLAC(path).metadata_blocks):
+            return ""  # cuesheet or application data: media preparation refuses these, so copy as is
+    except Exception:  # an unreadable FLAC is copied as it is
+        return ""
+    return f"{info['bits']}-bit / {info['rate'] / 1000:g} kHz"
+
+
+def _converted_size(path: Path) -> int:
+    """An upper bound for the converted file: dither noise barely compresses, so allow for 16-bit PCM
+    (plus FLAC framing), the tags and pictures that are copied, and a margin."""
+    from . import media_tools
+    info = media_tools.audio_info(path)
+    samples = info["samples"] * min(44100, info["rate"]) / info["rate"]
+    metadata = 0
+    try:
+        from mutagen.flac import FLAC
+        audio = FLAC(path)
+        metadata = sum(len(p.data) + 64 for p in audio.pictures) + sum(
+            len(str(k)) + len(str(v)) + 8 for k, v in (audio.tags or []))
+    except Exception:  # an unreadable FLAC is reported when it is converted
+        metadata = path.stat().st_size // 10
+    return int(samples * info["channels"] * 2 * 1.02) + metadata + 256 * 1024
+
+
 def _compare(device: Path, player: str, path: Path, payload: Optional[bytes], kind: str,
-             owned: dict, refresh: dict) -> Action:
+             owned: dict, refresh: dict, *, entries: Optional[list] = None, convert: str = "") -> Action:
     if not pc._host_path_ok(device, player):
         return Action("conflict", player, path, note="The player path is too long for FAT.")
-    data_size = len(payload) if payload is not None else path.stat().st_size
+    data_size = len(payload) if payload is not None else _converted_size(path) if convert else path.stat().st_size
     if data_size > pc.FAT_MAX_FILE:
         return Action("conflict", player, path, note="Larger than FAT32's 4 GiB file limit.")
     stamp = (path.stat().st_size, path.stat().st_mtime_ns)
-    action = Action("add", player, path, data_size, payload=payload, record_kind=kind, stamp=stamp)
+    action = Action("add", player, path, data_size, payload=payload, record_kind=kind, stamp=stamp,
+                    entries=[e[0] for e in entries] if entries is not None else None, convert=bool(convert),
+                    source_entries=[e[0] for e in entries] if entries is not None else None,
+                    source_sha256=hashlib.sha256(payload).hexdigest() if payload is not None else None)
+    if convert:
+        action.note = f"Converted from {convert} to 16-bit / 44.1 kHz."
     existing = pc._existing(device, player)
     owner, record = owned.get(pc.name_key(player), (None, None))
     if existing is None:
-        action.note = "Missing on the player; copied again." if record else ""
+        if record:
+            action.note = "Missing on the player; copied again."
     elif record:
         same_player = _unchanged(existing, record, refresh, owner)
+        base = record.get("source_entries")
+        if payload is not None and isinstance(base, list) and entries is not None:
+            # The playlist on this computer at the last sync is the base of a three-way merge, so entries
+            # added on the player (also in an earlier merge) are kept and its removals stay removed.
+            action.player = owner
+            if action.source_sha256 == record.get("source_sha256"):
+                action.kind, action.note = "keep", "" if same_player else "Changed on the player; kept."
+            else:
+                _merge(device, action, existing, owner, [str(b) for b in base], entries,
+                       None if not same_player else [str(e) for e in (record["entries"] if isinstance(record.get("entries"), list) else base)], record)
+            return action
         if payload is not None:
             changed = hashlib.sha256(payload).hexdigest() != record.get("sha256")
         else:
-            changed = stamp != (record.get("size"), record.get("mtime_ns"))
+            changed = stamp != (record.get("size"), record.get("mtime_ns")) or \
+                bool(record.get("converted")) != bool(convert)
         action.player = owner  # The spelling already recorded and on the player
         if not changed:
             action.kind, action.note = "keep", "" if same_player else "Changed on the player; kept."
         elif same_player:
             action.kind = "update"
+            if bool(record.get("converted")) != bool(convert) and stamp == (record.get("size"), record.get("mtime_ns")):
+                action.note = action.note or "Copied again as it is, without conversion."
         else:
             action.kind, action.note = "conflict", "Changed on the player and on this computer; the player copy is kept."
     else:
         digest = hashlib.sha256(payload).hexdigest() if payload is not None else pc._sha256(path)
-        same = existing.stat().st_size == data_size and pc._sha256(existing) == digest
+        size = len(payload) if payload is not None else path.stat().st_size   # the source, not a converted size
+        same = existing.stat().st_size == size and pc._sha256(existing) == digest
         action.kind = "present" if same else "conflict"
         action.note = "Already on the player (not copied by this app)." if same else \
             "A different file that this app did not copy is there; it is kept."
     return action
 
 
+def _merge(device: Path, action: Action, existing: Path, player: str, base: list[str], entries: list,
+           unchanged: Optional[list[str]], record: dict) -> None:
+    """The playlist changed on this computer: the new list with the player's own additions and removals
+    (since ``base``, this computer's list at the last sync). ``unchanged`` is the player's list when its
+    copy is as this app wrote it; otherwise the copy is read, and replaced only after a backup."""
+    if unchanged is not None:
+        theirs = unchanged
+    else:
+        try:
+            theirs = _player_entries(device, existing, player)
+        except (playlists.PlaylistError, OSError):
+            action.kind, action.note = "conflict", "Changed on the player and on this computer; the player copy is kept."
+            return
+    merged = merge_entries(base, theirs, [e[0] for e in entries])
+    labels = {pc.name_key(e[0]): e for e in entries}
+    rows = [labels.get(pc.name_key(p), (p, -1, PurePosixPath(p).stem)) for p in merged]
+    action.payload, action.entries = playlists.render(rows), merged
+    action.size = len(action.payload)
+    same = hashlib.sha256(action.payload).hexdigest() == record.get("sha256") if unchanged is not None else \
+        [pc.name_key(e) for e in merged] == [pc.name_key(e) for e in theirs]
+    if same:
+        # Nothing to write; the record still takes this computer's new list as the next base.
+        action.kind = "rebase"
+        action.note = ("Already up to date on the player; this computer's new list is recorded for later merges."
+                       if unchanged is not None else "Changed on the player; it already has this computer's changes, "
+                       "which are recorded for later merges.")
+        return
+    keys = {pc.name_key(b) for b in base}
+    added = sum(1 for e in theirs if pc.name_key(e) not in keys)
+    removed = sum(1 for b in base if pc.name_key(b) not in {pc.name_key(e) for e in theirs})
+    if unchanged is not None:
+        action.kind = "update"
+        action.note = f"Keeps {added} entr{'y' if added == 1 else 'ies'} added on the player." if added else ""
+        return
+    stat = existing.stat()
+    action.kind, action.player_stamp = "merge", (stat.st_size, stat.st_mtime_ns)
+    action.note = (f"Changed on the player and on this computer: the player's {added} addition(s) and {removed} "
+                   "removal(s) are merged into the new list; its version is backed up first.")
+
+
 def plan_sync(device: Path, source: Path, selection: Selection, *, cancel: Optional[threading.Event] = None,
-              progress: Progress = lambda _: None) -> SyncPlan:
+              progress: Progress = lambda _: None, ffmpeg: str = "") -> SyncPlan:
     device = Path(device).resolve(strict=True)
     cancel = cancel or threading.Event()
     if not (device / ".rockbox").is_dir():
@@ -381,7 +520,8 @@ def plan_sync(device: Path, source: Path, selection: Selection, *, cancel: Optio
     for key, (player, path, kind) in sorted(wanted.items()):
         if cancel.is_set():
             raise SyncError("Review cancelled.")
-        actions.append(_compare(device, player, path, None, kind, owned, refresh))
+        convert = hires(path) if selection.convert_hires and kind == "track" else ""
+        actions.append(_compare(device, player, path, None, kind, owned, refresh, convert=convert))
     # A playlist lists only tracks that will be (or are) this library's file on the player: never a
     # different file this app did not copy. A copy of ours kept after a conflict still plays.
     usable = {pc.name_key(a.player): a for a in actions if a.kind in ("add", "update", "keep", "present")
@@ -392,7 +532,8 @@ def plan_sync(device: Path, source: Path, selection: Selection, *, cancel: Optio
         if pc.name_key(player) in {pc.name_key(a.player) for a in actions}:
             warnings.append(f"{player} is also an album file; the playlist is left out.")
             continue
-        actions.append(_compare(device, player, playlist_path, playlists.render(entries), "playlist", owned, refresh))
+        actions.append(_compare(device, player, playlist_path, playlists.render(entries), "playlist", owned, refresh,
+                                entries=entries))
     wanted_keys = {pc.name_key(a.player) for a in actions}
     lost = sum(1 for _, r in owned.values() if not (source / r.get("source", "\0")).exists())
     guard = len(owned) >= GUARD_MIN and lost > GUARD_FRACTION * len(owned)
@@ -415,8 +556,14 @@ def plan_sync(device: Path, source: Path, selection: Selection, *, cancel: Optio
             actions.append(Action("kept", player, note="Kept: the library looks unavailable."))
         else:
             actions.append(Action("remove", player, size=existing.stat().st_size, note="No longer selected."))
+    if any(a.convert for a in actions if a.kind in ("add", "update")):
+        from . import media_tools
+        try:
+            ffmpeg = media_tools.find_ffmpeg(ffmpeg)
+        except media_tools.MediaError as exc:
+            raise SyncError(f"{exc} Or turn off converting hi-res FLAC.") from None
     free = shutil.disk_usage(device).free
-    return SyncPlan(device, source, selection, actions, free, manifest, warnings, refresh)
+    return SyncPlan(device, source, selection, actions, free, manifest, warnings, refresh, ffmpeg)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -428,6 +575,10 @@ class SyncResult:
     updated: int = 0
     removed: int = 0
     cancelled: bool = False
+    merged: int = 0
+    converted: int = 0
+    skipped: list[str] = field(default_factory=list)
+    backup: Optional[Path] = None          # the player's versions of merged playlists
 
 
 def _write_payload(payload: bytes, partial: Path) -> str:
@@ -441,8 +592,23 @@ def _write_payload(payload: bytes, partial: Path) -> str:
     return digest
 
 
+def _convert(action: Action, ffmpeg: str, work: Path, cancel: threading.Event) -> Path:
+    """Convert a hi-res FLAC into a local temporary file with media preparation's verified conversion."""
+    from . import media_tools
+    target = work / f"convert-{uuid.uuid4().hex[:8]}.flac"
+    try:
+        media_tools.convert_flac(action.source, target, ffmpeg, cancel)
+    except media_tools.Cancelled:
+        target.unlink(missing_ok=True)
+        raise
+    except Exception as exc:  # MediaError, or mutagen on damaged metadata
+        target.unlink(missing_ok=True)
+        raise SyncError(f"{action.source.name} could not be converted and was not copied: {exc}") from None
+    return target
+
+
 def apply_sync(plan: SyncPlan, *, cancel: Optional[threading.Event] = None,
-               progress: Progress = lambda _: None) -> SyncResult:
+               progress: Progress = lambda _: None, backups: Optional[Path] = None) -> SyncResult:
     device, cancel = plan.device, cancel or threading.Event()
     if pc.interrupted(device):
         raise SyncError("An interrupted copy needs cleaning up first (Clean up interrupted copy).")
@@ -454,11 +620,19 @@ def apply_sync(plan: SyncPlan, *, cancel: Optional[threading.Event] = None,
     for player, (size, mtime) in plan.refresh.items():
         if player in manifest["files"]:
             manifest["files"][player].update(player_size=size, player_mtime_ns=mtime)
+    if plan.of("merge") and backups is None:
+        raise SyncError("Merging playlists needs a local backup folder.")
     journal = {"schema": 1, "started": time.time(), "partials": []}
     pc._write_journal(device, journal)
+    work = Path(tempfile.mkdtemp(prefix="rlm-sync-"))
     try:
         for action in plan.of("forget"):
             manifest["files"].pop(action.player, None)
+        for action in plan.of("rebase"):  # The player already has this list: record it as the next base.
+            record = manifest["files"].get(action.player)
+            if isinstance(record, dict):
+                record.update(source_entries=action.source_entries, source_sha256=action.source_sha256)
+                _append_log(device, {"op": "set", "path": action.player, "record": record})
         for action in plan.of("remove"):
             if cancel.is_set():
                 result.cancelled = True
@@ -477,7 +651,7 @@ def apply_sync(plan: SyncPlan, *, cancel: Optional[threading.Event] = None,
             result.removed += 1
             _remove_empty_parents(device, target.parent)
         tracks = [a for a in plan.of("update", "add") if a.record_kind != "playlist"]
-        lists = [a for a in plan.of("update", "add") if a.record_kind == "playlist"]
+        lists = [a for a in plan.of("update", "add", "merge") if a.record_kind == "playlist"]
         for action in tracks + lists:  # Playlists last, so they never point at tracks not yet copied.
             if cancel.is_set():
                 result.cancelled = True
@@ -492,6 +666,12 @@ def apply_sync(plan: SyncPlan, *, cancel: Optional[threading.Event] = None,
                 stat = target.stat()
                 if (stat.st_size, stat.st_mtime_ns) != (record.get("player_size"), record.get("player_mtime_ns")):
                     continue
+            if action.kind == "merge":
+                stat = target.stat()
+                if (stat.st_size, stat.st_mtime_ns) != action.player_stamp:
+                    continue  # Changed again after the review; keep it.
+                result.backup = result.backup or pc._new_backup(Path(backups), "merged-playlists")
+                pc._backup_file(device, target, result.backup)
             for parent in reversed([p for p in target.parents if device in p.parents]):
                 if not parent.exists():
                     parent.mkdir()
@@ -499,15 +679,42 @@ def apply_sync(plan: SyncPlan, *, cancel: Optional[threading.Event] = None,
             journal["partials"].append(pc._relative(device, partial))
             pc._write_journal(device, journal)
             progress(f"{'Updating' if action.kind == 'update' else 'Copying'} {PurePosixPath(action.player).name}")
-            digest = _write_payload(action.payload, partial) if action.payload is not None else \
-                pc._copy_verified(action.source, partial)
+            if action.payload is not None:
+                digest = _write_payload(action.payload, partial)
+            elif action.convert:
+                progress(f"Converting {action.source.name}")
+                try:
+                    converted = _convert(action, plan.ffmpeg, work, cancel)
+                except SyncError as exc:
+                    result.skipped.append(str(exc))  # The other files still sync; this one is reported.
+                    partial.unlink(missing_ok=True)
+                    journal["partials"].remove(pc._relative(device, partial))
+                    pc._write_journal(device, journal)
+                    continue
+                try:
+                    digest = pc._copy_verified(converted, partial)
+                finally:
+                    converted.unlink(missing_ok=True)
+                result.converted += 1
+            else:
+                digest = pc._copy_verified(action.source, partial)
             intent = {"kind": action.record_kind, "sha256": digest, "size": action.stamp[0],
                       "mtime_ns": action.stamp[1], "source": action.source.resolve().relative_to(plan.source).as_posix(),
                       "copied": int(time.time())}
+            if action.entries is not None:
+                intent["entries"] = action.entries
+            if action.source_entries is not None:
+                intent["source_entries"] = action.source_entries
+                intent["source_sha256"] = action.source_sha256
+            if action.convert:
+                intent["converted"] = True
             _append_log(device, {"op": "intent", "path": action.player, "record": intent})
-            if action.kind == "update":
+            if action.kind in ("update", "merge"):
                 os.replace(partial, target)
-                result.updated += 1
+                if action.kind == "merge":
+                    result.merged += 1
+                else:
+                    result.updated += 1
             else:
                 if target.exists() or pc._existing(device, action.player) is not None:
                     raise SyncError(f"{action.player} appeared on the player during the sync; nothing was overwritten.")
@@ -520,7 +727,14 @@ def apply_sync(plan: SyncPlan, *, cancel: Optional[threading.Event] = None,
             journal["partials"].remove(pc._relative(device, partial))
             pc._write_journal(device, journal)
         return result
+    except Exception as exc:
+        from . import media_tools
+        if isinstance(exc, media_tools.Cancelled):
+            result.cancelled = True
+            return result
+        raise
     finally:
+        shutil.rmtree(work, ignore_errors=True)
         pc._cleanup_partials(device, journal["partials"])
         pc._journal_path(device).unlink(missing_ok=True)
         manifest.update(source=str(plan.source), selection=plan.selection.to_json(), last_sync=int(time.time()))

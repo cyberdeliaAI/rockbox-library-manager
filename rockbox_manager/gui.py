@@ -907,6 +907,8 @@ class ArtworkApp:
                  "Apply reviewed tag changes to tracks already indexed in a Rockbox database."),
                 ("People pictures…", self.open_people_pictures,
                  "Find featured artists, shared album artists and authors without a picture and fetch them."),
+                ("Known artists…", self.open_known_artists,
+                 "Keep names like \"Earth, Wind & Fire\" whole in guest credits (known_artists.txt)."),
             ],
             "Music and listening": [
                 ("Lyrics…", self.open_player_lyrics,
@@ -1009,6 +1011,7 @@ class ArtworkApp:
         bar = tk.Frame(page, bg=C["bg"])
         bar.pack(fill="x", pady=(0, 8))
         for text, command in (("New page…", self.new_notes_page), ("Edit…", self.edit_selected_notes),
+                              ("From Wikipedia…", self.open_wiki_notes),
                               ("Remove…", lambda: self.remove_selected_content("notes")),
                               ("Open Notes folder", self.open_notes_folder)):
             ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
@@ -1043,7 +1046,8 @@ class ArtworkApp:
             if self.player_tab in PLAYER_CONTENT_TABS:
                 self.refresh_player_content()
 
-        self._sync_dialog = SyncDialog(self, device, library=default, on_done=done)
+        self._sync_dialog = SyncDialog(self, device, library=default, on_done=done,
+                                       backups=local_app_dir() / "player-content-backups")
 
     def set_player_tab(self, tab: str) -> None:
         self.player_tab = tab
@@ -1228,6 +1232,18 @@ class ArtworkApp:
             return
         self._people_dialog = PeopleDialog(self, device, work=local_app_dir() / "people-pictures",
                                            engine_args=self._engine_args(device), open_folder=open_in_file_manager)
+
+    def open_known_artists(self) -> None:
+        from .content_dialog import KnownArtistsDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_known_artists_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        self._known_artists_dialog = KnownArtistsDialog(self, device, backups=local_app_dir() / "player-content-backups")
 
     def open_game_catalog(self) -> None:
         from .content_dialog import GameCatalogDialog
@@ -1785,6 +1801,7 @@ class ArtworkApp:
         player_menu.add_separator()
         for label, command in (("Add to player…", self.open_add_content), ("Sync with player…", self.open_sync),
                                ("People pictures…", self.open_people_pictures),
+                               ("Known artists…", self.open_known_artists),
                                ("Lyrics…", self.open_player_lyrics),
                                ("New notes page…", self.new_notes_page),
                                ("PodBox preparation…", self.open_podbox_tools),
@@ -2425,6 +2442,24 @@ class ArtworkApp:
                                          backups=local_app_dir() / "notes-backups", device=device,
                                          template=template, album_folder=album_folder, artist=artist, album=album,
                                          on_saved=saved)
+
+    def open_wiki_notes(self) -> None:
+        from .notes_dialog import WikiNotesDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_wiki_notes_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+
+        def saved() -> None:
+            self.player_content = None
+            if self.player_tab in PLAYER_CONTENT_TABS:
+                self.refresh_player_content()
+
+        self._wiki_notes_dialog = WikiNotesDialog(self, device, on_saved=saved)
 
     def open_notes_folder(self) -> None:
         device = self._player_root()
