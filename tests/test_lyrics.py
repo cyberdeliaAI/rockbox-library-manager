@@ -225,8 +225,10 @@ class LyricsTests(unittest.TestCase):
         self.assertEqual(lyrics.save([proposal], self.music).skipped, ["01 Song.flac: has lyrics now"])
         (self.album / "01 song.LRC8").unlink()
         audio = FLAC(self.track)
-        audio["comment"] = ["changed " * 400]                         # larger than the padding: the size changes
+        audio["comment"] = ["changed"]
         audio.save()
+        stat = self.track.stat()  # Windows file times can stay in the same tick, and padding keeps the size
+        os.utime(self.track, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
         self.assertEqual(lyrics.save([proposal], self.music).skipped, ["01 Song.flac: changed since it was checked"])
         self.assertEqual(sorted(p.name for p in self.album.iterdir()), ["01 Song.flac"])
 
