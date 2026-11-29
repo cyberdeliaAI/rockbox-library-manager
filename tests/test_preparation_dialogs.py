@@ -8,6 +8,7 @@ from mutagen.flac import FLAC
 from rockbox_manager import podbox_tools as pb
 from rockbox_manager.album_dialog import AlbumDialog
 import test_album_dialog as album_tests
+from test_podbox_tools import make_player
 
 
 class PreparationDialogTests(unittest.TestCase):
@@ -38,6 +39,14 @@ class PreparationDialogTests(unittest.TestCase):
         self.assertNotEqual(threads[0], threading.get_ident())
         self.assertNotIn("disabled", self.dialog.apply_btn.state())
         self.assertIn("Add: database/new.tcd", self.dialog.text.get("1.0", "end"))
+        with patch.object(pb, "inspect_player", return_value="Fixture player"), \
+                patch("rockbox_manager.podbox_dialog.messagebox.showinfo") as info:
+            self.dialog.inspect_btn.invoke()
+            self.wait(lambda: not self.dialog.running)
+            info.assert_called_once()
+        self.assertIs(self.dialog.plan, plan)
+        self.assertTrue(self.dialog.apply_btn.instate(["!disabled"]))
+        self.assertIn("Add: database/new.tcd", self.dialog.text.get("1.0", "end"))
         with patch("rockbox_manager.podbox_dialog.messagebox.askyesno", return_value=True), \
                 patch.object(pb, "apply", return_value=self.base / "Verified backup") as apply:
             self.dialog.apply_btn.invoke()
@@ -49,6 +58,7 @@ class PreparationDialogTests(unittest.TestCase):
     def test_preview_cancellation_blocks_close_until_worker_finishes(self):
         self.app.open_podbox_tools()
         self.dialog = self.app._podbox_dialog
+        self.dialog.device_var.set(str(self.base / "Player"))
         entered = threading.Event()
         def preview(*args, cancel, **kwargs):
             entered.set()
@@ -65,6 +75,35 @@ class PreparationDialogTests(unittest.TestCase):
             self.wait(lambda: not self.dialog.running)
         self.assertIn("cancelled", self.dialog.text.get("1.0", "end"))
         self.assertFalse(self.app.operation_lock.locked())
+
+    def test_sidebar_inspection_reports_selected_player_without_starting_a_preview(self):
+        device, _ = make_player(self.base)
+        self.app.music_root_var.set(str(device / "Music"))
+        before = pb.manifest(device)
+        self.app.nav_player.command()
+        self.assertEqual(self.app.view, "player")
+        self.assertTrue(self.app.nav_player.active)
+        self.root.update()
+        self.assertEqual(len({button.winfo_width() for button in self.app.player_buttons}), 1)
+        actions = {str(button.cget("text")): button for button in self.app.player_buttons}
+        actions["PodBox preparation…"].invoke()
+        self.dialog = self.app._podbox_dialog
+        self.assertEqual(self.dialog.device_var.get(), str(device.resolve()))
+        with patch.object(pb, "preview", side_effect=AssertionError("Inspection must not start an engine")):
+            self.dialog.inspect_btn.invoke()
+            self.assertTrue(all(button.instate(["disabled"]) for button in actions.values()))
+            self.wait(lambda: not self.dialog.running)
+        self.assertTrue(all(button.instate(["!disabled"]) for button in actions.values()))
+        report = self.dialog.text.get("1.0", "end")
+        self.assertIn("iPod Video", report)
+        self.assertIn("library layout: 5", report)
+        self.assertIn("PodBox database master: Absent", report)
+        self.assertTrue(self.dialog.apply_btn.instate(["disabled"]))
+        self.assertEqual(before, pb.manifest(device))
+        self.dialog.device_var.set("")
+        self.dialog.inspect_btn.invoke()
+        self.assertNotIn("iPod Video", self.dialog.text.get("1.0", "end"))
+        self.assertIn("Choose the player root", self.dialog.status.cget("text"))
 
     def test_eq_real_fit_plot_export_and_busy_retry(self):
         self.app.open_eq_refit()

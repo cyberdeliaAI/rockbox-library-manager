@@ -51,7 +51,11 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   text locally; it never changes music, artwork or tags.
 - Check for newer stable versions through **Settings → Application updates**.
   Automatic startup checks are optional and off by default; **Check now** works
-  independently. Downloads open in your browser.
+  independently. **Update available ↗** in the sidebar opens the release page.
+- Open **Player tools** in the sidebar for PodBox preparation, Rockbox database
+  updates, media preparation, EQ presets, listening history and audio integrity.
+  Choose **PodBox preparation… → Inspect player** to see the firmware target,
+  library layout, presence of database and artwork-cache files, and sound-index record count.
 - Use **Settings → Rockbox preparation tools…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete
@@ -67,6 +71,15 @@ writers target initialized PodBox layout 5 on iPod Video/Classic; general
 Rockbox artwork, health and tagging workflows retain their existing support.
 
 ## Install and run
+
+The **1.6.0 beta** additionally offers **Settings → Listening history and
+statistics…** (reviewed log import, local statistics, CSV/JSON export and optional
+manual Last.fm/ListenBrainz scrobbling) and **Settings → Check audio integrity…**
+(read-only full audio decoding with external FFmpeg). Opening these tools never
+submits listening data. See [listening history and integrity](docs/listening-and-integrity.md)
+for timezone review, account setup, uncertain submissions and scan limitations.
+These beta features are available from the beta release downloads; Homebrew
+continues to install the latest stable version.
 
 ### Standalone downloads (no Python installation)
 
@@ -388,6 +401,9 @@ installation verification remain in place; supported player formats are unchange
 Rockbox tools naming and preview/install explanation from beta 2. Application
 behavior is unchanged from beta 2. Native downloads and the Homebrew cask use
 the stable version; the existing Tk interface and other workflows are preserved.
+
+**Version 1.6.0-beta.1** adds local listening history/statistics, opt-in scrobbling
+and a separate audio-integrity scan. See the [workflow guide](docs/listening-and-integrity.md).
 
 ## Credits and origins
 

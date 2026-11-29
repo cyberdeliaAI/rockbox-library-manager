@@ -52,7 +52,8 @@ version tags. No music metadata, source-provider keys, credentials, cookies or
 account session is sent; only the public release request is made. Errors leave
 library tools available and preserve the last successfully checked version.
 The release link is constructed for this repository, not accepted from an API
-response. **Download update** opens that release page; choose the package for
+response. When a newer stable version is available, **Update available ↗** in
+the sidebar and **View release ↗** in Settings open its release page. Choose the package for
 your system and follow the [standalone guide](native-builds.md). The application
 does not replace itself or install software automatically. Existing settings
 and backups keep their established locations.
