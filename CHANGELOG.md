@@ -90,6 +90,11 @@
   the way with the verified media conversion.
 - Read and export the play counts, ratings and play time kept by the player's
   database in **Listening history → On the player**.
+- Add **Book covers…**: covers for the player's e-books, audiobooks and podcasts
+  and pictures of their authors, adapted from PodBox's `fetch_pb art`. Pictures the
+  player already shows are detected its way; candidates from Audnexus, Apple, Open
+  Library and podcast feeds are looked up on request, matched by ISBN or title and
+  author, previewed for review and saved whole as new baseline JPEG files.
 - Mark files PodBox's `fetch_pb` saved in the Lyrics window and People pictures,
   as the Notes tab already did, from its manifest (read only), and describe using
   both tools on one player in the README.

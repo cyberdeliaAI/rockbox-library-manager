@@ -48,6 +48,11 @@ pinned PodBox revision and are distributed under GPL v2 with this application.
 `tools/fetch/lyric_fetch.py`; `notes.py` follows the page naming and matching of
 `apps-ipod/viewers/notes_viewer/notes_files.c` and `docs/podbox/notes-guide.md`.
 Lyrics lookups use the public [LRCLIB](https://lrclib.net) API only on request.
+`book_covers.py` adapts `tools/fetch/art_books.py` and the name rules of
+`tools/fetch/fetchlib.py` (finding books, audiobooks and podcasts, the pictures the
+player already shows, ISBN/ASIN handling and candidate matching); covers come, on
+request, from [Audnexus](https://audnex.us), Apple, [Open Library](https://openlibrary.org)
+and podcasts' own feeds.
 `wiki_notes.py` writes the Wikipedia source line of `tools/fetch/notes_fetch.py`;
 its text comes, on request, from [Wikipedia](https://www.wikipedia.org) (CC BY-SA
 4.0) through [MusicBrainz](https://musicbrainz.org) and

@@ -89,6 +89,53 @@ open the book and its location. **Remove…** works like removing games. Reading
 positions are keyed by path on the player: moving or renaming a book there
 resets its place.
 
+### Covers for books and podcasts
+
+**Find covers…** (also **Player → Book covers…**) lists the player's e-books, its
+audiobooks and podcasts (found by genre, as PodBox files them, grouped by album
+artist and album) and their authors, adapted from PodBox's `fetch_pb art`
+(`tools/fetch/art_books.py`). Each shows whether PodBox already shows a picture,
+checked the way the player looks:
+
+1. `/Artwork/Covers/<Author> - <Title>.jpg`, or `<Title>.jpg` (names matched like
+   PodBox: case, accents, punctuation and a leading "The" don't matter);
+2. an image named after the book's (first) file: always for an e-book, for an
+   audiobook only when it is one track;
+3. `cover.*` or `folder.*` in its folder, or above a disc folder (`CD1`, `Disc 2`):
+   for an e-book or audiobook only when no other book of its kind shares the
+   folder and the folder isn't named after its author; for a podcast always;
+4. a cover inside the e-book (PodBox's own cover rules), or in the first audio
+   file (ID3, MP4, FLAC/Vorbis, APE and WMA pictures);
+5. for an author, a picture in `/Artwork/People`, or `cover.*`/`folder.*` in a
+   folder named after them up to four levels above any of their books or tracks.
+
+The album artist is read under the other names PodBox reads too (`ALBUM ARTIST`,
+`ENSEMBLE`, ID3 `TXXX:ALBUM ARTIST`, MP4's `album artist`), so a book tagged with
+its narrator as artist is still filed under its author. The window warns when
+`/Artwork/People` and `/Artwork/Covers` together approach the 2048 pictures the
+player reads.
+
+**Look up** (the selected rows, or everything without a picture) asks, only then:
+Audible through Audnexus (when tags, the folder or the file name carry an ASIN
+such as `[B002V1OF70]`), Apple (audiobooks and podcasts), Open Library (by ISBN
+from the tags, the file name or the e-book's details, and by title and author)
+and the podcast's own feed. Only candidates whose title and author match at
+least 85% are used (an ISBN counts as a match), and the largest image that
+downloads wins; images under 200 pixels, or over 50 million pixels, are refused.
+A lookup that fails because a source can't be reached is shown as an error and
+asked again next time; only a real "not found" is remembered. Authors' pictures come from
+Open Library. What no source had is remembered privately for 30 days.
+
+Select a row to see the picture and where it came from, untick wrong ones, then
+**Save selected**: covers go to `/Artwork/Covers/<Author> - <Title>.jpg`
+(`<Show>.jpg` for a podcast) and authors to `/Artwork/People/<Author>.jpg`, as
+baseline JPEG kept whole (PodBox crops), their short edge brought down to the
+artwork size in Settings but never enlarged. Each is a new file, verified, never
+replacing a picture; anything that gained a picture after the review is skipped.
+Afterwards run **Settings → Library → Maintenance → Update Art Cache** on the
+player, or **PodBox preparation… → Prepare artwork cache**. Google Books, which
+`fetch_pb` can use with a key, is not used here.
+
 Local backups of replaced and removed files are kept in the application's data
 folder under `player-content-backups`; downloaded games under `game-downloads`.
 Backups are never deleted automatically.

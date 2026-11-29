@@ -74,6 +74,9 @@ and updates to an existing Rockbox database.
   which page wins, checks, new pages and backed-up edits. Never write music files.
   `wiki_notes.py`: explicit MusicBrainz→Wikidata→Wikipedia openings with the CC BY-SA
   source line; never fetch on opening, never replace a page.
+- `book_covers.py`: covers for e-books, audiobooks and podcasts and their authors
+  (adapted from fetch_pb's art_books.py): the player's own picture rules, explicit
+  lookups, reviewed new files in `/Artwork/Covers` and `/Artwork/People` only.
 - `people_art.py`: who PodBox shows a picture for (split album artists, guests,
   authors), PodBox's name matching, and verified writes to `/Artwork/People`.
   It also edits `/.rockbox/library/user/known_artists.txt` (reviewed, stale-checked,

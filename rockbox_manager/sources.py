@@ -118,6 +118,8 @@ PACING = {
     "www.theaudiodb.com": 2.1,       # 30 per minute on the free key
     "webservice.fanart.tv": 0.5,
     "lrclib.net": 0.3,               # PodBox's lyric_fetch default
+    "openlibrary.org": 1.0,          # book covers: searches only; covers by id are not limited
+    "api.audnex.us": 0.5,
 }
 
 
