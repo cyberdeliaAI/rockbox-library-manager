@@ -85,6 +85,7 @@ from .library import (FastLibraryScanner, LibraryDB, LibraryItem, artist_identit
                       choose_display_name, contains_audio_immediate, detect_artwork, display_name_score,
                       image_file_signature, immediate_subdirs, sample_audio_files)
 from .picker import PickerDialog  # noqa: F401
+from .player_content import _existing as pc_existing, fat_name as pc_fat_name, name_key as pc_name_key
 from .tag_editor import TagEditorDialog  # noqa: F401
 from .ui_theme import (C, app_icon_image, apply_style, blend, hex_to_rgb, make_fonts,  # noqa: F401
                        placeholder_art, rounded_fit, rounded_panel, shape_mask, shaped_thumbnail)
@@ -123,6 +124,7 @@ def friendly_reason(text: str) -> str:
 # ----------------------------------------------------------------------
 USER_GUIDE_URL = "https://github.com/cyberdeliaAI/rockbox-library-manager#readme"
 ISSUE_URL = "https://github.com/cyberdeliaAI/rockbox-library-manager/issues/new"
+PLAYER_CONTENT_TABS = ("games", "books", "playlists", "notes")   # Player tabs filled by one listing
 
 
 def local_app_dir() -> Path:
@@ -746,6 +748,14 @@ class ArtworkApp:
         self.edit_tags_btn.pack(fill="x", pady=(7, 0))
         self.album_details_btn = ttk.Button(self.detail_body, text="Album details…", command=self.open_album_details)
         self.album_details_btn.pack(fill="x", pady=(7, 0))
+        self.words_row = tk.Frame(self.detail_body, bg=C["panel"])
+        self.words_row.pack(fill="x", pady=(7, 0))
+        self.words_row.columnconfigure(0, weight=1, uniform="w")
+        self.words_row.columnconfigure(1, weight=1, uniform="w")
+        self.lyrics_btn = ttk.Button(self.words_row, text="Lyrics…", command=self.open_selected_lyrics)
+        self.lyrics_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.liner_notes_btn = ttk.Button(self.words_row, text="Liner notes…", command=self.open_selected_notes)
+        self.liner_notes_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
         self.background_btn = ttk.Button(self.detail_body, text="Background information…", command=self.open_background)
         self.background_btn.pack(fill="x", pady=(7, 0))
         self.detail_hint = tk.Label(self.detail_body, text="", bg=C["panel"], fg=C["faint"], font=self.F.tiny,
@@ -875,14 +885,16 @@ class ArtworkApp:
         self._player_refreshing = False
 
         self.player_tabs = Segmented(body, self.F, [("tools", "Tools"), ("games", "Games"), ("books", "E-books"),
-                                                    ("playlists", "Playlists")], "tools", command=self.set_player_tab)
+                                                    ("playlists", "Playlists"), ("notes", "Notes")], "tools",
+                                     command=self.set_player_tab)
         self.player_tabs.pack(anchor="w", pady=(16, 0))
         self.player_pages = tk.Frame(body, bg=C["bg"])
         self.player_pages.pack(fill="x", pady=(12, 0))
         tools = tk.Frame(self.player_pages, bg=C["bg"])
         self.player_page_frames = {"tools": tools, "games": self._build_games_page(self.player_pages),
                                    "books": self._build_books_page(self.player_pages),
-                                   "playlists": self._build_playlists_page(self.player_pages)}
+                                   "playlists": self._build_playlists_page(self.player_pages),
+                                   "notes": self._build_notes_page(self.player_pages)}
         self.player_tab = "tools"
         tools.pack(fill="x")
         self.player_content: Any = None
@@ -897,6 +909,8 @@ class ArtworkApp:
                  "Find featured artists, shared album artists and authors without a picture and fetch them."),
             ],
             "Music and listening": [
+                ("Lyrics…", self.open_player_lyrics,
+                 "See which tracks have timed lyrics PodBox shows, and save missing ones as .lrc files."),
                 ("Prepare media…", self.open_media_tools, "Convert high-resolution FLAC and resize or replace covers."),
                 ("EQ Refit…", self.open_eq_refit, "Compare equalizer curves and export a new preset."),
                 ("Listening history…", self.open_listening_history,
@@ -990,6 +1004,24 @@ class ArtworkApp:
         self.playlists_tree.pack(fill="both", expand=True)
         return page
 
+    def _build_notes_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("New page…", self.new_notes_page), ("Edit…", self.edit_selected_notes),
+                              ("Remove…", lambda: self.remove_selected_content("notes")),
+                              ("Open Notes folder", self.open_notes_folder)):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.notes_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                   justify="left", wraplength=900)
+        self.notes_note.pack(fill="x", pady=(0, 6))
+        self.notes_tree = self._content_tree(page, (("title", "Page", 260), ("kind", "Kind", 100),
+                                                    ("where", "Folder", 130), ("size", "Size", 70),
+                                                    ("status", "Status", 260), ("location", "Location", 260)))
+        self.notes_tree.pack(fill="both", expand=True)
+        self.notes_tree.bind("<Double-1>", lambda _e: self.edit_selected_notes())
+        return page
+
     def open_sync(self) -> None:
         from .content_dialog import SyncDialog
         device = self._player_root()
@@ -1008,7 +1040,7 @@ class ArtworkApp:
             self._persist_basic_config()
             self.refresh_player()
             self.player_content = None
-            if self.player_tab in ("games", "books", "playlists"):
+            if self.player_tab in PLAYER_CONTENT_TABS:
                 self.refresh_player_content()
 
         self._sync_dialog = SyncDialog(self, device, library=default, on_done=done)
@@ -1020,7 +1052,7 @@ class ArtworkApp:
                 frame.pack(fill="x")
             else:
                 frame.pack_forget()
-        if tab in ("games", "books", "playlists") and self.player_content is None:
+        if tab in PLAYER_CONTENT_TABS and self.player_content is None:
             self.refresh_player_content()
 
     def _player_root(self) -> Optional[Path]:
@@ -1052,6 +1084,8 @@ class ArtworkApp:
                 from . import playlists as playlist_module
                 from . import sync as sync_module
                 index.playlists = playlist_module.list_player_playlists(device)
+                from . import notes as notes_module
+                index.pages = notes_module.read_pages(device, index.notes)
                 try:
                     index.synced = {player_content.name_key(p) for p in sync_module.load_manifest(device)["files"]}
                 except sync_module.SyncError:
@@ -1075,8 +1109,9 @@ class ArtworkApp:
         self.games_tree.delete(*self.games_tree.get_children())
         self.books_tree.delete(*self.books_tree.get_children())
         self.playlists_tree.delete(*self.playlists_tree.get_children())
+        self.notes_tree.delete(*self.notes_tree.get_children())
         if isinstance(result, Exception):
-            for note in (self.games_note, self.books_note, self.playlists_note):
+            for note in (self.games_note, self.books_note, self.playlists_note, self.notes_note):
                 note.configure(text=f"Could not read the player: {result}")
             return
         index, logos = result
@@ -1124,6 +1159,30 @@ class ArtworkApp:
                 status + (" · kept up to date by Sync" if managed else ""), playlist.relative))
         self.playlists_note.configure(text=f"{len(index.playlists)} playlist(s) in /Playlists. Tracks are checked the "
                                            "way PodBox reads the playlist.")
+        self._show_notes_pages(getattr(index, "pages", None))
+
+    def _show_notes_pages(self, pages: Any) -> None:
+        from .notes import ENABLE_HINT
+        self.notes_tree.delete(*self.notes_tree.get_children())
+        if pages is None:
+            return
+        kinds = {"album": "Album notes", "person": "Biography", "other": "Other"}
+        for page in pages.pages:
+            status = page.note or ("Used by the player" if page.used else "")
+            if page.source != "yours":
+                status = f"{status} · written by {page.source}".strip(" ·")
+            self.notes_tree.insert("", "end", iid=page.relative, tags=() if page.used and not page.note else ("problem",),
+                                   values=(page.name, kinds[page.kind], page.folder, format_bytes(page.size), status,
+                                           page.relative))
+        text = (f"{len(pages.pages)} page(s): album notes in /Notes/Albums, biographies in /Notes/People and "
+                "notes.md or bio.md beside the music. ")
+        if pages.enabled is False:
+            text += f"Liner notes are off on the player; turn them on in {ENABLE_HINT}."
+        elif pages.enabled is None:
+            text += "The player's settings file wasn't found, so whether liner notes are on is unknown."
+        else:
+            text += "Liner notes are on."
+        self.notes_note.configure(text=text, fg=C["warn"] if pages.enabled is not True else C["muted"])
 
     def open_add_content(self, paths: Optional[list[Path]] = None, kind: str = "") -> None:
         from .content_dialog import AddContentDialog
@@ -1151,7 +1210,7 @@ class ArtworkApp:
         def done() -> None:
             self.refresh_player()
             self.player_content = None
-            if self.player_tab in ("games", "books", "playlists"):
+            if self.player_tab in PLAYER_CONTENT_TABS:
                 self.refresh_player_content()
 
         self._add_content_dialog = AddContentDialog(self, device, paths, backups=local_app_dir() / "player-content-backups",
@@ -1186,7 +1245,8 @@ class ArtworkApp:
         return Path(index.device)
 
     def _selected_content(self, kind: str) -> list[str]:
-        tree = {"games": self.games_tree, "books": self.books_tree, "playlists": self.playlists_tree}[kind]
+        tree = {"games": self.games_tree, "books": self.books_tree, "playlists": self.playlists_tree,
+                "notes": self.notes_tree}[kind]
         return [iid for iid in tree.selection() if not iid.casefold().startswith("/.rockbox/")]
 
     def _run_player_task(self, text: str, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
@@ -1214,11 +1274,11 @@ class ArtworkApp:
         from . import player_content
         device, relatives = self._listed_player(), self._selected_content(kind)
         if device is None or not relatives:
-            self.toast.show("Select games, e-books or playlists on the player first (built-in games cannot be "
-                            "removed).", "warn")
+            self.toast.show("Select games, e-books, playlists or notes pages on the player first (built-in "
+                            "games cannot be removed).", "warn")
             return
         backups = local_app_dir() / "player-content-backups"
-        noun = {"games": "game", "books": "e-book", "playlists": "playlist"}[kind]
+        noun = {"games": "game", "books": "e-book", "playlists": "playlist", "notes": "notes page"}[kind]
         if not messagebox.askyesno(APP_NAME, f"Remove {len(relatives)} {noun}(s) from the player?\n\nEach file is "
                                    f"first copied to a verified local backup in\n{backups}\nand can be copied back "
                                    "later. Saved games, scores and reading positions on the player are not changed.",
@@ -1725,6 +1785,8 @@ class ArtworkApp:
         player_menu.add_separator()
         for label, command in (("Add to player…", self.open_add_content), ("Sync with player…", self.open_sync),
                                ("People pictures…", self.open_people_pictures),
+                               ("Lyrics…", self.open_player_lyrics),
+                               ("New notes page…", self.new_notes_page),
                                ("PodBox preparation…", self.open_podbox_tools),
                                ("Rockbox database…", self.open_rockbox_database),
                                ("Prepare media…", self.open_media_tools), ("EQ Refit…", self.open_eq_refit),
@@ -2242,6 +2304,135 @@ class ArtworkApp:
             existing.win.lift()
             return
         self._information_dialog = InformationDialog(self, item.kind, item.artist, item.album if item.kind == "album" else "")
+
+    # -- lyrics and liner notes -----------------------------------------------------------------
+    def _lyrics_top(self, folder: Path) -> Path:
+        """Where PodBox's lyrics search stops: the player's root, else the music folder."""
+        folder = Path(folder).resolve()
+        for parent in (folder, *folder.parents):
+            if (parent / ".rockbox").is_dir():
+                return parent
+        music = self._valid_music_root(silent=True)
+        if music is not None and (Path(music).resolve() == folder or Path(music).resolve() in folder.parents):
+            return Path(music).resolve()
+        return folder
+
+    def open_lyrics(self, folders: list[Path], title: str) -> None:
+        from .lyrics_dialog import LyricsDialog
+        folders = [Path(f).resolve() for f in folders if Path(f).is_dir()]
+        if not folders:
+            self.toast.show("That folder is not available.", "warn")
+            return
+        previous = getattr(self, "_lyrics_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            self.toast.show("A Lyrics window is already open; close it to check other music.", "warn")
+            return
+        self._lyrics_dialog = LyricsDialog(self, folders, self._lyrics_top(folders[0]), title,
+                                           cache=local_app_dir() / "lyrics-lookups.json")
+
+    def open_selected_lyrics(self) -> None:
+        item = self.db.get_item(self.selected_item_id or -1)
+        if item is None:
+            return
+        if item.kind == "album":
+            folder = self.item_folder(item)
+            folders = [folder] if folder else []
+            title = f"{item.album} — {item.artist}"
+        else:
+            folders = [f for f in (self.item_folder(p) for p in self.physical_items_for(item)) if f]
+            title = item.artist
+        self.open_lyrics(folders, title)
+
+    def open_player_lyrics(self) -> None:
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        music = pc_existing(device, "/Music")
+        self.open_lyrics([music if music is not None else device], "Lyrics on the player")
+
+    def open_selected_notes(self) -> None:
+        item = self.db.get_item(self.selected_item_id or -1)
+        folder = self.item_folder(item) if item else None
+        if not item or item.kind != "album" or not folder:
+            return
+        self.open_album_notes(folder, item.artist, item.album)
+
+    def open_album_notes(self, folder: Path, artist: str, album: str) -> None:
+        """notes.md beside the music: PodBox reads it as the page "Artist - Album", and it travels with the album."""
+        from .notes_dialog import NotesEditor
+        folder = Path(folder)
+        names = {pc_name_key(n): n for n in os.listdir(folder)} if folder.is_dir() else {}
+        existing = next((folder / names[k] for k in ("notes.md", "notes.txt") if k in names), None)
+        target = existing or folder / "notes.md"
+        top = self._lyrics_top(folder)
+        device = top if (top / ".rockbox").is_dir() else None
+        if device is not None:
+            label = (f"Beside the music on the player, in {target}. A page for the same album in /Notes is used "
+                     "instead.")
+        elif target.suffix.casefold() == ".md":
+            label = (f"Beside the music, in {target}. It goes to the player with the album when you add or sync "
+                     "it; a page for the same album in /Notes on the player is used instead.")
+        else:
+            label = (f"Beside the music, in {target}. PodBox reads notes.txt, but Add to player and Sync copy only "
+                     "notes.md, so copy this file to the player yourself or save it as notes.md.")
+        self._notes_editor = NotesEditor(self, target, label=label, kind="album", name=f"{artist} - {album}",
+                                         backups=local_app_dir() / "notes-backups", device=device,
+                                         album_folder=folder, artist=artist, album=album)
+
+    def new_notes_page(self) -> None:
+        from .notes_dialog import NewPageDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        self._new_page_dialog = NewPageDialog(self, device, on_open=lambda relative, kind, name, _folder:
+                                              self._open_player_page(device, relative, kind, name))
+
+    def edit_selected_notes(self) -> None:
+        device, selected = self._listed_player(), self._selected_content("notes")
+        pages = getattr(self.player_content, "pages", None)
+        page = next((p for p in (pages.pages if pages else []) if p.relative in selected), None)
+        if device is None or page is None:
+            self.toast.show("Select a notes page on the player first.", "warn")
+            return
+        self._open_player_page(device, page.relative, page.kind, page.name)
+
+    def _open_player_page(self, device: Path, relative: str, kind: str, name: str) -> None:
+        from . import notes as notes_module
+        from .notes_dialog import NotesEditor
+        existing = pc_existing(device, relative)
+        target = existing or device.joinpath(*Path(relative.lstrip("/")).parts)
+        album_folder, artist, album = None, "", ""
+        if kind == "album":
+            artist, _, album = name.partition(" - ")
+            if target.name.rpartition(".")[0].casefold() == "notes":
+                album_folder = target.parent
+            elif album:
+                album_folder = pc_existing(device, f"/Music/{pc_fat_name(artist, 'Unknown Artist')}/"
+                                                   f"{pc_fat_name(album, 'Unknown Album')}")
+        elif kind == "person":
+            artist = name
+        template = "" if existing else notes_module.PERSON_TEMPLATE if kind == "person" else ""
+
+        def saved() -> None:
+            self.player_content = None
+            if self.player_tab in PLAYER_CONTENT_TABS:
+                self.refresh_player_content()
+
+        self._notes_editor = NotesEditor(self, target, label=f"On the player, {relative}", kind=kind, name=name,
+                                         backups=local_app_dir() / "notes-backups", device=device,
+                                         template=template, album_folder=album_folder, artist=artist, album=album,
+                                         on_saved=saved)
+
+    def open_notes_folder(self) -> None:
+        device = self._player_root()
+        folder = pc_existing(device, "/Notes") if device is not None else None
+        if folder is None:
+            self.toast.show("The player has no Notes folder yet; New page… creates it.", "warn")
+            return
+        open_in_file_manager(folder)
 
     def set_view(self, view: str) -> None:
         self.view = view
@@ -3271,12 +3462,16 @@ class ArtworkApp:
             self.d_sub.configure(text=item.artist)
             self.edit_tags_btn.pack(fill="x", pady=(7, 0))
             self.album_details_btn.pack(fill="x", pady=(7, 0), after=self.edit_tags_btn)
+            self.lyrics_btn.grid(row=0, column=0, columnspan=1, sticky="ew", padx=(0, 3))
+            self.liner_notes_btn.grid()
         else:
             n = self.album_counts.get(item.artist, 0)
             suffix = f"{len(item.group_paths)} folders" if len(item.group_paths) > 1 else "library"
             self.d_sub.configure(text=f"{n} album" + ("" if n == 1 else "s") + f" in {suffix}")
             self.edit_tags_btn.pack_forget()
             self.album_details_btn.pack_forget()
+            self.liner_notes_btn.grid_remove()
+            self.lyrics_btn.grid(row=0, column=0, columnspan=2, sticky="ew", padx=0)
         color = {"Existing": C["ok"], "Missing": C["warn"], "Problem": C["bad"]}[item.status]
         self.chip_status.configure(text=item.status_label.upper(), fg=color, bg=blend(C["panel"], color, 0.16))
         self.chip_kind.configure(text=item.kind.upper())

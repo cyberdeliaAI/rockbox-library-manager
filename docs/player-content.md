@@ -4,6 +4,9 @@ The **Player** page shows the connected PodBox player and, under **Games** and
 **E-books**, what PodBox will find on it. **Add to player…** (or dropping files
 and folders on the Player page) adds albums, games and e-books after a review.
 
+Lyrics and the **Notes** tab (liner notes and biographies) are described in
+[lyrics and liner notes](lyrics-and-notes.md).
+
 ## How PodBox finds content
 
 PodBox scans the whole disk after each USB session (when the player is ejected),

@@ -48,12 +48,14 @@ AUDIO_EXTENSIONS = frozenset({
     ".wv", ".ape", ".wma", ".wav", ".aif", ".aiff", ".mpc", ".ac3", ".shn", ".tta"})
 COMPANION_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp", ".lrc", ".lrc8", ".snc",
                                   ".cue", ".md"})
+LYRICS_EXTENSIONS = (".lrc", ".lrc8", ".snc")
 SPOKEN_GENRES = ("audiobook", "audio book", "spoken word")
 SPOKEN_EXACT = {"book", "books", "spoken", "speech", "non-music", "nonmusic"}
 PODCAST_GENRES = {"podcast", "podcasts"}
 GAMES_RELEASE_API = "https://api.github.com/repos/cyberdeliaAI/podbox-games/releases/latest"
 GAMES_DOWNLOAD = "https://github.com/cyberdeliaAI/podbox-games/releases/download/"
 _FAT_BAD = re.compile(r'[\x00-\x1f\x7f:<>*?/|"\\]')
+_FIX_PART = str.maketrans({c: "_" for c in "*/:<>?\\|"} | {'"': "'"})
 DISC_FOLDER = re.compile(r"(?i)(?:cd|disc|disk)[ _-]*\d{1,2}")
 
 Progress = Callable[[str], None]
@@ -79,6 +81,23 @@ def _skip(name: str, depth: int) -> bool:
 
 def _relative(device: Path, path: Path) -> str:
     return "/" + path.relative_to(device).as_posix()
+
+
+def lyrics_title_name(title: str) -> str:
+    """A track title as PodBox names its lyrics file (strutil.c fix_path_part)."""
+    return title.translate(_FIX_PART)
+
+
+def is_notes_page(relative: str) -> bool:
+    """A PodBox liner-notes page: a .md or .txt in /Notes, or notes.* / bio.* in a folder (notes_files.c)."""
+    parts = PurePosixPath(relative).parts
+    name = parts[-1] if len(parts) > 1 else ""
+    stem, dot, extension = name.rpartition(".")
+    if not dot or ("." + extension).casefold() not in (".md", ".txt") or name.startswith(".") or not stem:
+        return False
+    if len(parts) >= 3 and parts[1].casefold() == "notes":
+        return True
+    return len(parts) >= 3 and stem.casefold() in ("notes", "bio")
 
 
 # ----------------------------------------------------------------------------------------------
@@ -114,6 +133,7 @@ class ContentIndex:
     warnings: list[str]
     playlists: list = field(default_factory=list)   # playlists.PlayerPlaylist, filled by the GUI listing
     synced: set = field(default_factory=set)         # casefolded player paths copied by Sync
+    notes: list = field(default_factory=list)        # liner-notes page files (notes.read_pages makes pages)
 
 
 def scan_content(device: Path, *, cancel: Optional[threading.Event] = None,
@@ -125,6 +145,7 @@ def scan_content(device: Path, *, cancel: Optional[threading.Event] = None,
     cancel = cancel or threading.Event()
     games: list[GameEntry] = []
     books: list[BookEntry] = []
+    notes: list[Path] = []
     pending = [(device, 0)]
     seen = 0
     while pending:
@@ -152,6 +173,8 @@ def scan_content(device: Path, *, cancel: Optional[threading.Event] = None,
             elif suffix in ebooks.BOOK_EXTENSIONS:
                 progress(f"Reading {path.name}")
                 books.append(_book(device, path))
+            elif suffix in (".md", ".txt") and is_notes_page(_relative(device, path)):
+                notes.append(path)
     builtin = device / ".rockbox" / "games"
     if builtin.is_dir() and not builtin.is_symlink():
         for path in sorted(builtin.iterdir()):
@@ -163,7 +186,7 @@ def scan_content(device: Path, *, cancel: Optional[threading.Event] = None,
     games.sort(key=lambda g: (g.builtin, g.name.casefold()))
     books.sort(key=lambda b: ((b.book.authors[0] if b.book and b.book.authors else "~").casefold(),
                               (b.book.title if b.book else b.relative).casefold()))
-    return ContentIndex(device, games, books, warnings)
+    return ContentIndex(device, games, books, warnings, notes=notes)
 
 
 def _game(device: Path, path: Path) -> GameEntry:
@@ -321,22 +344,26 @@ def _album(folder: Path, files: Optional[list[Path]] = None) -> PlanItem:
     from .tags import read_values
     audio = files or sorted(p for p in folder.iterdir() if p.is_file() and not p.is_symlink()
                             and p.suffix.casefold() in AUDIO_EXTENSIONS and not _skip(p.name, 1))
-    companions = [] if files else sorted(
-        p for p in folder.iterdir() if p.is_file() and not p.is_symlink()
-        and p.suffix.casefold() in COMPANION_EXTENSIONS and not _skip(p.name, 1))
+    stems = {name_key(p.stem) for p in files} if files else set()
     artists, albums, genres, unreadable = Counter(), Counter(), Counter(), 0
     for track in audio:
         try:
-            values = read_values(track, ("artist", "albumartist", "album", "genre"))
+            values = read_values(track, ("artist", "albumartist", "album", "genre", "title"))
         except Exception:  # TagError or a parser failure; never guess values from a broken file
             unreadable += 1
             continue
+        if files and values.get("title"):
+            stems.add(name_key(lyrics_title_name(values["title"][0])))  # lyrics may be named after the title
         if _first(values, "albumartist", "artist"):
             artists[_first(values, "albumartist", "artist")] += 1
         if values.get("album"):
             albums[values["album"][0]] += 1
         for genre in values.get("genre", []):
             genres[genre.strip().casefold()] += 1
+    companions = sorted(
+        p for p in folder.iterdir() if p.is_file() and not p.is_symlink()
+        and p.suffix.casefold() in COMPANION_EXTENSIONS and not _skip(p.name, 1)
+        and (not files or p.suffix.casefold() in LYRICS_EXTENSIONS and name_key(p.stem) in stems))
     artist = artists.most_common(1)[0][0] if artists else ""
     album = albums.most_common(1)[0][0] if albums else ""
     item = PlanItem("album", f"{artist or folder.parent.name} – {album or folder.name}", [], [], 0)
@@ -549,6 +576,9 @@ def _check_destinations(device: Path, items: list[PlanItem]) -> None:
                 item.size -= source.stat().st_size
                 continue
             if existing is not None and item.replaces is None:
+                if source.suffix.casefold() in LYRICS_EXTENSIONS:
+                    item.notes.append(f"The player already has other lyrics at {relative}; they are kept.")
+                    continue
                 item.problems.append(f"A different file already exists at {relative}; nothing is overwritten.")
                 continue
             keep_sources.append(source)
@@ -683,6 +713,82 @@ def _cleanup_partials(device: Path, partials: list[str]) -> None:
             pass
 
 
+def write_new_file(target: Path, data: bytes, device: Optional[Path] = None) -> None:
+    """Write small new content (lyrics, notes) through a hidden verified partial, never over a file.
+
+    On a player the partial is journaled first, so an interruption is cleaned up by recover_add."""
+    folder = target.parent
+    if name_key(target.name) in {name_key(n) for n in os.listdir(folder)}:
+        raise ContentError("a file of that name exists; nothing was overwritten")
+    _write_small(target, data, device, replace=False)
+
+
+def replace_file(target: Path, data: bytes, stamp: tuple[int, int], backup_root: Path,
+                 device: Optional[Path] = None) -> Path:
+    """Replace a reviewed text file: refuse if it changed since it was read, keep a verified local backup."""
+    if target.is_symlink() or not target.is_file():
+        raise ContentError(f"{target.name} is no longer there; nothing was written.")
+    if _stamp(target) != tuple(stamp):
+        raise ContentError(f"{target.name} changed after it was opened; nothing was written.")
+    backup_root = Path(backup_root).resolve()
+    if device is not None and (backup_root == device.resolve() or device.resolve() in backup_root.parents):
+        raise ContentError("Backups must be local, outside the player.")
+    backup = _new_backup(backup_root, "replaced")
+    destination = backup / target.name
+    shutil.copy2(target, destination)
+    if _sha256(destination) != _sha256(target):
+        raise ContentError(f"Backup of {target.name} did not verify; nothing was written.")
+    (backup / "manifest.json").write_text(json.dumps({"schema": 1, "kind": "replaced-text",
+                                                      "file": str(target)}, indent=2))
+    _write_small(target, data, device, replace=True, stamp=stamp)
+    return backup
+
+
+def _rename_new(partial: Path, target: Path) -> None:
+    """Move a verified partial to a new name without ever replacing a file: a hard link fails if the
+    name exists (in any case on a case-insensitive disk); FAT has no links, so it falls back to rename."""
+    try:
+        os.link(partial, target)
+    except FileExistsError:
+        raise ContentError("a file of that name appeared; nothing was overwritten") from None
+    except OSError:
+        os.rename(partial, target)
+        return
+    partial.unlink()
+
+
+def _write_small(target: Path, data: bytes, device: Optional[Path], *, replace: bool,
+                 stamp: Optional[tuple[int, int]] = None) -> None:
+    folder = target.parent
+    if device is not None and interrupted(device):
+        raise ContentError("An interrupted copy on the player needs cleaning up first: open Add to player… "
+                           "and choose Clean up interrupted copy.")
+    partial = folder / f".rlm-{uuid.uuid4().hex[:8]}.part"
+    if device is not None:
+        _write_journal(device, {"schema": 1, "started": time.time(), "partials": [_relative(device, partial)]})
+    try:
+        with partial.open("xb") as fp:
+            fp.write(data)
+            fp.flush()
+            os.fsync(fp.fileno())
+        if partial.read_bytes() != data:
+            raise ContentError("The new file did not verify.")
+        if replace:
+            if _stamp(target) != tuple(stamp or ()):
+                raise ContentError(f"{target.name} changed while saving; nothing was written.")
+            os.replace(partial, target)
+        else:
+            if name_key(target.name) in {name_key(n) for n in os.listdir(folder)}:
+                raise ContentError("a file of that name appeared; nothing was overwritten")
+            _rename_new(partial, target)
+        if target.read_bytes() != data:
+            raise ContentError(f"{target.name} did not verify after saving.")
+    finally:
+        partial.unlink(missing_ok=True)
+        if device is not None:
+            _journal_path(device).unlink(missing_ok=True)
+
+
 def recover_add(device: Path) -> int:
     """Remove hidden partial files left by an interrupted copy; complete files stay."""
     path = _journal_path(Path(device))
@@ -734,8 +840,9 @@ def remove_content(device: Path, relatives: list[str], backup_root: Path) -> Pat
             raise ContentError("Built-in games and player files cannot be removed here.")
         path = _player_path(device, relative)
         allowed = {".pbg", *ebooks.BOOK_EXTENSIONS, ".m3u", ".m3u8"}
-        if path.suffix.casefold() not in allowed or path.is_symlink() or not path.is_file():
-            raise ContentError(f"Only games, e-books and playlists can be removed here: {relative}")
+        if (path.suffix.casefold() not in allowed and not is_notes_page(relative)) or path.is_symlink() \
+                or not path.is_file():
+            raise ContentError(f"Only games, e-books, playlists and notes pages can be removed here: {relative}")
         paths.append(path)
     backup = _new_backup(backup_root, "removed")
     for path in paths:

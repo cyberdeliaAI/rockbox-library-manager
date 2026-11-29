@@ -19,6 +19,7 @@ class AlbumDialog:
         self.cancel = threading.Event()
         self.running = False
         self.data = AlbumDetails()
+        self.artist, self.album = artist, album
         self.win = tk.Toplevel(app.root)
         self.win.title(f"Album details — {album}")
         self.win.geometry("1100x680")
@@ -42,6 +43,10 @@ class AlbumDialog:
         self.refresh_btn.pack(side="right", padx=(8, 0))
         self.close_btn = ttk.Button(footer, text="Close", command=self.close)
         self.close_btn.pack(side="right")
+        self.lyrics_btn = ttk.Button(footer, text="Lyrics…", command=self.open_lyrics)
+        self.lyrics_btn.pack(side="left")
+        self.notes_btn = ttk.Button(footer, text="Liner notes…", command=self.open_notes)
+        self.notes_btn.pack(side="left", padx=(8, 0))
         self.notes = tk.Text(body, height=5, bg=C["input"], fg=C["text"], font=app.F.small,
                              wrap="word", relief="flat", padx=8, pady=8, state="disabled")
         self.notes.pack(side="bottom", fill="x", pady=(10, 0))
@@ -90,6 +95,14 @@ class AlbumDialog:
     def close(self):
         self.cancel.set()
         self.win.destroy()
+
+    def open_lyrics(self):
+        self.win.grab_release()  # the new window needs input; this one stays open
+        self.app.open_lyrics([self.folder], f"{self.album} — {self.artist}")
+
+    def open_notes(self):
+        self.win.grab_release()
+        self.app.open_album_notes(self.folder, self.artist, self.album)
 
     def load(self):
         if self.running or not self.alive():

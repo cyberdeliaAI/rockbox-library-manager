@@ -42,7 +42,12 @@ cases are adapted from its `tools/dbfeat` harness. These originate from the same
 pinned PodBox revision and are distributed under GPL v2 with this application.
 
 `people_art.py` adapts the person-name reduction of PodBox's
-`apps-ipod/metadata/art_name.c`. `pbg.py` and `ebooks.py` are independent Python
+`apps-ipod/metadata/art_name.c`. `lyrics.py` follows the lyrics search of
+`apps-ipod/viewers/lyric_viewer/lyrics.c` (adapted there from Rockbox's
+`apps/plugins/lrcplayer.c`, © 2008-2009 Teruaki Kawashima) and the LRCLIB matching of
+`tools/fetch/lyric_fetch.py`; `notes.py` follows the page naming and matching of
+`apps-ipod/viewers/notes_viewer/notes_files.c` and `docs/podbox/notes-guide.md`.
+Lyrics lookups use the public [LRCLIB](https://lrclib.net) API only on request. `pbg.py` and `ebooks.py` are independent Python
 readers written from PodBox's Arcade loader (`apps-ipod/games/arcade`, SDK
 `arcade/sdk`) and e-book readers (`apps-ipod/viewers/text_viewer`,
 `apps-ipod/files/book_index.c`) at the pinned revision, so the application

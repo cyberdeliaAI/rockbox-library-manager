@@ -61,6 +61,20 @@
   authors PodBox shows a picture for, matched with PodBox's name rules, and
   fetch missing ones into `/Artwork/People` through the existing artist-artwork
   sources without replacing existing pictures.
+- Add **Lyrics…** for an album, an artist or the whole player: check each track
+  the way PodBox's Lyrics screen finds lyrics (`.lrc`/`.lrc8`/`.snc` by track
+  name or title up the folders, MP3 SYLT), flag files it can't show (UTF-16,
+  untimed), save timed lyrics kept in tags as `.lrc`, and look up missing ones on
+  LRCLIB on request for review. New `.lrc` files are UTF-8 with a byte-order mark,
+  verified, and never replace a file; lookups LRCLIB couldn't answer are cached
+  privately. Lyrics now go with playlist tracks in **Add to player** and **Sync**.
+- Add liner notes and biographies: a **Notes** tab on the Player page lists PodBox
+  pages in `/Notes` and beside the music (which one the player uses, pages from
+  `fetch_pb`, whether liner notes are on) and writes, edits and removes them;
+  **Liner notes…** edits an album's `notes.md`. The editor inserts a section per
+  track from the tags, PodBox's pieces and, on request, TheAudioDB text with its
+  source, and checks PodBox's limits. New pages never replace a file; edits are
+  saved only if the page is unchanged since it was opened, after a verified backup.
 
 ## 1.6.0-beta.1
 

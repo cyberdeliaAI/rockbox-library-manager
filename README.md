@@ -73,6 +73,15 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   tab checks `/Playlists` for missing tracks.
 - Use **Player → People pictures…** to find featured artists, shared album
   artists and authors without a picture and fetch them into `/Artwork/People`.
+- Open **Lyrics…** on an album, an artist or the whole player to see which
+  tracks have timed lyrics PodBox shows (checked the way the player looks for
+  them), turn timed lyrics kept in tags into `.lrc` files, and look up missing
+  ones on LRCLIB for review. New files never replace existing ones.
+- Write liner notes and biographies for PodBox's notes pages: **Liner notes…**
+  edits an album's `notes.md` (it goes to the player with the album), and the
+  **Notes** tab on the Player page lists, writes, edits and removes pages in
+  `/Notes`, with a section per track from the tags and checks for PodBox's limits.
+  See [lyrics and liner notes](docs/lyrics-and-notes.md).
 - Use **Player → PodBox preparation…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete

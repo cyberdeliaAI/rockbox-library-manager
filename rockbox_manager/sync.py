@@ -211,6 +211,20 @@ def _signature(files: list[Path]) -> str:
     return digest.hexdigest()
 
 
+def _title_stems(tracks) -> set[str]:
+    """Lyrics may be named after a track's title; read the titles of a playlist's tracks."""
+    from .tags import read_values
+    stems = set()
+    for track in tracks:
+        try:
+            title = (read_values(track, ("title",)).get("title") or [""])[0]
+        except Exception:  # unreadable tags: only the file name can name its lyrics
+            continue
+        if title:
+            stems.add(pc.name_key(pc.lyrics_title_name(title)))
+    return stems
+
+
 def _album_files(folder: Path) -> list[Path]:
     return sorted(p for p in folder.iterdir() if p.is_file() and not p.is_symlink() and not pc._skip(p.name, 1)
                   and p.suffix.casefold() in pc.AUDIO_EXTENSIONS | pc.COMPANION_EXTENSIONS)
@@ -286,9 +300,12 @@ def _desired(source: Path, selection: Selection, cache: dict, warnings: list[str
             by_folder.setdefault(track.resolve().parent, set()).add(track.resolve())
         for folder, tracks in by_folder.items():
             # The whole folder decides where its tracks go (album artist, disc folders), as for a selected album.
+            stems = {pc.name_key(t.stem) for t in tracks} | _title_stems(tracks)
             for path, player in _album_targets(folder, folder.relative_to(root).as_posix(), cache):
                 if path.resolve() in tracks:
                     want(player, path, "track")
+                elif path.suffix.casefold() in pc.LYRICS_EXTENSIONS and pc.name_key(path.stem) in stems:
+                    want(player, path, "companion")  # the track's lyrics go with it
         name = pc.fat_name(playlist.name, "Playlist") + ".m3u8"
         specs.append((f"{playlists.PLAYLIST_DIR}/{name}", source / relative, [t.resolve() for t in inside]))
     return wanted, specs

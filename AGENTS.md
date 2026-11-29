@@ -66,6 +66,10 @@ and updates to an existing Rockbox database.
   manifest and append-only log. Never change files the app did not copy; removal
   is opt-in, keeps changed copies and copies without a source, and stops when the
   library looks unavailable.
+- `lyrics.py` / `lyrics_dialog.py`: timed lyrics as PodBox finds them (files up the
+  folders, MP3 SYLT), tag-to-.lrc and reviewed LRCLIB lookups; new .lrc files only.
+  `notes.py` / `notes_dialog.py`: PodBox liner-notes pages (/Notes, notes.md, bio.md),
+  which page wins, checks, new pages and backed-up edits. Never write music files.
 - `people_art.py`: who PodBox shows a picture for (split album artists, guests,
   authors), PodBox's name matching, and verified writes to `/Artwork/People`.
 - `app_log.py`: private rotating diagnostics log and exception hooks.

@@ -203,6 +203,19 @@ class SyncTests(unittest.TestCase):
         sync._append_log(self.device, {"op": "del", "path": "/Music/none"})
         self.assertIn('"op":"del"', log.read_text(encoding="utf-8").splitlines()[-1])
 
+    def test_playlist_tracks_carry_their_lyrics(self):
+        second = self.library / "Other/Second"
+        (second / "01.lrc").write_text("[00:01.00]a\n[00:02.00]b\n")
+        (second / "S2.lrc").write_text("[00:01.00]a\n[00:02.00]b\n")          # the other track's, by title
+        (second / "x.lrc").write_text("[00:01.00]a\n[00:02.00]b\n")
+        plan = self.plan(sync.Selection(playlists={"Mix.m3u8"}))
+        added = sorted(a.player for a in plan.of("add") if a.player.startswith("/Music/Other"))
+        self.assertEqual(added, ["/Music/Other/Second/01.flac", "/Music/Other/Second/01.lrc"])
+        (self.library / "Mix.m3u8").write_text("Other/Second/02.flac\n", encoding="utf-8")
+        plan = self.plan(sync.Selection(playlists={"Mix.m3u8"}))
+        added = sorted(a.player for a in plan.of("add") if a.player.startswith("/Music/Other"))
+        self.assertEqual(added, ["/Music/Other/Second/02.flac", "/Music/Other/Second/S2.lrc"])
+
     def test_playlists_need_their_source_to_be_removed_and_keep_disc_folders(self):
         for disc in ("CD1", "CD2"):
             tagged(self.library / f"X/Alb/{disc}/01.flac", artist="X", albumartist="X", album="Alb", title=disc)
