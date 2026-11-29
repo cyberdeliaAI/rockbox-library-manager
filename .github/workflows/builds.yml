@@ -16,6 +16,10 @@ on:
         description: "Sign and notarize macOS test artifacts (leave tag empty to avoid publishing)"
         type: boolean
         default: false
+      publish_draft:
+        description: "Publish the tag's draft release after its downloads are attached and verified"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,10 +48,10 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.target == 'macos-arm64' && '11.0' || matrix.target == 'macos-x64' && '10.13' || '' }}
       SIGN_MACOS: ${{ startsWith(matrix.target, 'macos-') && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && (inputs.sign_macos || inputs.tag != ''))) && '1' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag || github.sha }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
       - name: Install build dependencies
@@ -68,15 +72,15 @@ jobs:
           brew install sdl2
       - name: Check out pinned PodBox engine source
         if: hashFiles('scripts/build_podbox.py') != ''
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: anthonyfletcher/podbox
-          ref: f0850c4647e7c1cfde11ffc89ab40b55f8aa5635
+          ref: a438f3a4f2a1c3894fee99959ba5506760d1a514
           path: build/podbox-source
           persist-credentials: false
       - name: Set up Windows native compiler
         if: runner.os == 'Windows' && hashFiles('scripts/build_podbox.py') != ''
-        uses: msys2/setup-msys2@v2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: MINGW64
           update: true
@@ -110,13 +114,13 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: python scripts/build_app.py --release-tag "$RELEASE_TAG" --sign-macos
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-${{ matrix.target }}
           path: dist/packages/*
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: smoke-reports-${{ matrix.target }}
@@ -134,15 +138,15 @@ jobs:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.RELEASE_TAG }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: native-*
           path: release-assets
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: smoke-reports-*
           path: release-reports
@@ -155,5 +159,17 @@ jobs:
             --output="release-assets/rockbox-library-manager-${RELEASE_TAG}.zip" HEAD
           cd release-assets
           sha256sum "rockbox-library-manager-${RELEASE_TAG}.zip" > "rockbox-library-manager-${RELEASE_TAG}.zip.sha256"
-      - name: Attach builds and checksums to the existing release
-        run: gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Attach and verify builds and checksums, then publish a reviewed draft
+        env:
+          PUBLISH_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_draft }}
+        run: |
+          if [ ! -f scripts/publish_release.py ]; then
+            # Older release tags predate verified publication; keep their retry path.
+            if [ "$PUBLISH_DRAFT" = "true" ]; then echo "This tag cannot publish drafts." >&2; exit 1; fi
+            gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
+          args=()
+          if [ "$PUBLISH_DRAFT" = "true" ]; then args+=(--publish-draft); fi
+          python scripts/publish_release.py --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" \
+            --assets release-assets "${args[@]}"

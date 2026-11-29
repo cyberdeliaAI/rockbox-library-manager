@@ -117,6 +117,7 @@ PACING = {
     "ws.audioscrobbler.com": 0.25,
     "www.theaudiodb.com": 2.1,       # 30 per minute on the free key
     "webservice.fanart.tv": 0.5,
+    "lrclib.net": 0.3,               # PodBox's lyric_fetch default
 }
 
 

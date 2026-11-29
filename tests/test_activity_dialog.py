@@ -53,6 +53,24 @@ class ActivityDialogTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(),before)
             http.assert_not_called()
 
+    def test_play_counts_are_read_from_the_player_and_exported(self):
+        from rockbox_manager.listening import PlayerCount
+        counts = [PlayerCount("/Music/A/B/01.flac", "A", "B", "One", 12, 9, 4_000_000, 7)]
+        self.open()
+        with patch.object(self.app, "_player_root", return_value=self.base), \
+                patch("rockbox_manager.activity_dialog.read_player_counts", return_value=counts) as read:
+            self.dialog.read_counts()
+            self.wait(lambda: not self.dialog.running)
+        read.assert_called_once_with(self.base)
+        self.assertEqual([str(v) for v in self.dialog.counts_tree.item("0", "values")[:3]], ["12", "★★★★½", "One"])
+        self.assertIn("1 track(s) played or rated · 12 plays", self.dialog.counts_note.cget("text"))
+        target = self.base / "counts.csv"
+        with patch("rockbox_manager.activity_dialog.filedialog.asksaveasfilename", return_value=str(target)):
+            self.dialog.counts_export_btn.invoke()
+            self.wait(lambda: not self.dialog.running)
+        self.assertIn("One", target.read_text(encoding="utf-8"))
+        self.assertEqual(self.errors, [])
+
     def test_scrobbling_requires_opt_in_review_confirmation_and_remains_deduplicated(self):
         dialog=self.open()
         self.import_log()

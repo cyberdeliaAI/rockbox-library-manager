@@ -1,8 +1,10 @@
 # Rockbox preparation tools
 
-Open **Player tools → PodBox preparation…** or **Settings → Rockbox preparation
-tools…**. For an existing Rockbox database in `.rockbox`, **Player tools →
-Rockbox database…** opens the tag updater.
+Open **Player → PodBox preparation…** (or the **Player** menu). For an existing
+Rockbox database in `.rockbox`, **Player → Rockbox database…** opens the tag
+updater. The **Player** page itself shows the connected player's name, target,
+firmware, storage, layout, database and sound-index files, the last local library
+backup and any interrupted installation, read from fixed paths only.
 
 Choose the player root and select **Inspect player** for a read-only overview.
 It shows the target and version from `rockbox-info.txt`, the PodBox layout,
@@ -27,7 +29,7 @@ full checks for the selected operation.
   reported unreadable. The ARM codecs on the player cannot be used by a desktop.
 
 The compiled engines come from [PodBox
-f0850c4647e7c1cfde11ffc89ab40b55f8aa5635](https://github.com/anthonyfletcher/podbox/tree/f0850c4647e7c1cfde11ffc89ab40b55f8aa5635/tools).
+a438f3a4f2a1c3894fee99959ba5506760d1a514](https://github.com/anthonyfletcher/podbox/tree/a438f3a4f2a1c3894fee99959ba5506760d1a514/tools).
 Format compatibility is checked, rather than assuming all firmware called
 Rockbox/PodBox uses these layouts. Pending/dirty or unrecognized databases should
 finish/recover on the player first; the new tool refuses to overwrite them.
@@ -120,13 +122,21 @@ the check: preserve the backup and inspect the mapping before manual recovery.
 
 ## EQ Refit and guest credits
 
-**Settings → EQ Refit…** uses PodBox's numerical fitter (NumPy) on a ten-slot EQ
+**Player → EQ Refit…** uses PodBox's numerical fitter (NumPy) on a ten-slot EQ
 preset. Select a maximum band count, tolerance and 44.1/48 kHz sample rate, then
 review original/refitted curves, weighted/raw errors and peak-boost/precut advice.
 An over-tolerance fit cannot be exported. Export uses a **new** `.cfg` filename;
 existing files and the original are never overwritten. Enable/precut settings,
 comments, unrelated keys, BOM and newline convention are preserved. The ten band
 slots are written explicitly so unused slots cannot inherit old filter gains.
+Both preset formats are read: the older slot-typed names (`eq low shelf filter`,
+`eq peak filter 1`–`8`, `eq high shelf filter`) and PodBox's current
+`eq filter 0`–`9: cutoff, q, gain, TYPE` lines with `LOW_SHELF`, `PEAK` or
+`HIGH_SHELF` per band. A refit is written in the format of its source; typed
+output omits old-name band lines so they cannot override the refit. A slot set
+twice, also through both names, is refused. With **Auto Headroom** on (the
+PodBox default) the player sets precut itself; review the peak-boost advice
+with that in mind.
 Numerical approximation does not establish listening quality or actual device
 CPU savings. No automatic preset installation or in-place replacement is offered.
 
@@ -146,7 +156,7 @@ From a **disposable** clean PodBox checkout at the pinned commit:
 
 ```sh
 git clone https://github.com/anthonyfletcher/podbox /tmp/podbox-engine
-git -C /tmp/podbox-engine checkout f0850c4647e7c1cfde11ffc89ab40b55f8aa5635
+git -C /tmp/podbox-engine checkout a438f3a4f2a1c3894fee99959ba5506760d1a514
 python scripts/build_podbox.py --source /tmp/podbox-engine
 RLM_TEST_OVERLAY_PROBE=1 python -m unittest discover -s tests -p test_podbox_tools.py -v
 python scripts/build_app.py

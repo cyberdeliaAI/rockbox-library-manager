@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 
 from . import rockbox_database as database
 
-REVISION = "f0850c4647e7c1cfde11ffc89ab40b55f8aa5635"
+REVISION = "a438f3a4f2a1c3894fee99959ba5506760d1a514"
 JOURNAL = "rockbox-library-manager-podbox-transaction.json"
 OPERATIONS = {"update": "database_pb", "rebuild": "database_pb", "artwork": "artcache_pb", "soundscan": "soundscan"}
 PODBOX_TARGETS = {"ipodvideo": "iPod Video", "ipod6g": "iPod Classic"}
@@ -205,36 +205,35 @@ def _entry_status(base, relative, *, directory=False):
     return "Present"
 
 
-def inspect_player(device: Path) -> str:
-    """Inspect fixed player paths without walking the music or starting a native engine."""
+def player_status(device: Path) -> dict:
+    """Read fixed player paths for an overview, without walking the music or starting an engine."""
     rb = device / ".rockbox"
     if rb.is_symlink() or not rb.is_dir():
         raise PodBoxError("Choose the player root containing the .rockbox directory.")
-    lines = [f"Player root: {device}"]
-    if os.path.lexists(rb / JOURNAL):
-        lines.append("An interrupted installation needs recovery. Choose Recover interrupted installation.")
+    status = {"root": str(device), "interrupted": os.path.lexists(rb / JOURNAL), "notes": [], "name": "",
+              "target": "", "target_name": "Unknown", "version": "Unknown", "layout": None, "supported": False,
+              "files": {}, "sound_records": None}
     try:
         info = _player_info(device)
     except PodBoxError as exc:
         info = {}
-        lines.append(str(exc))
+        status["notes"].append(str(exc))
     target = info.get("Target", "")
-    lines.extend((f"Target: {PODBOX_TARGETS.get(target, target[:100]) or 'Unknown'}",
-                  f"Firmware version: {info.get('Version', '')[:160] or 'Unknown'}"))
+    status.update(target=target[:100], target_name=PODBOX_TARGETS.get(target, target[:100]) or "Unknown",
+                  version=info.get("Version", "")[:160] or "Unknown")
     library = rb / "library"
     if _entry_status(rb, "library/format.dat") == "Absent":
-        lines.append("No initialized PodBox layout found. PodBox preparation requires layout 5.")
+        status["notes"].append("No initialized PodBox layout found. PodBox preparation requires layout 5.")
     else:
         try:
-            version = _layout_version(library)
+            status["layout"] = _layout_version(library)
         except PodBoxError as exc:
-            lines.append(str(exc))
-        else:
-            lines.append(f"PodBox library layout: {version}")
-            if version != 5 or target not in PODBOX_TARGETS:
-                lines.append("PodBox preparation requires layout 5 on iPod Video or Classic.")
-            else:
-                lines.append("Target and layout match the preparation tools. Preview checks the selected operation.")
+            status["notes"].append(str(exc))
+    status["supported"] = status["layout"] == 5 and target in PODBOX_TARGETS
+    if _entry_status(rb, "library/user/player_name.txt") == "Present":
+        with (library / "user/player_name.txt").open("rb") as fp:
+            lines = fp.read(256).decode("utf-8", "replace").strip().splitlines()
+        status["name"] = lines[0].strip()[:64] if lines else ""
     for label, relative, directory in (
             ("Rockbox database master", database.MASTER, False),
             ("PodBox database master", f"library/database/{database.MASTER}", False),
@@ -246,11 +245,30 @@ def inspect_player(device: Path) -> str:
                 header = sound.read(16)
                 length = os.fstat(sound.fileno()).st_size
             try:
-                records = _sound_record_count(header, length)
-                state = f"v3, {records} records"
+                status["sound_records"] = _sound_record_count(header, length)
+                state = f"v3, {status['sound_records']} records"
             except PodBoxError as exc:
                 state = str(exc)
-        lines.append(f"{label}: {state}")
+        status["files"][label] = state
+    return status
+
+
+def inspect_player(device: Path) -> str:
+    """Inspect fixed player paths without walking the music or starting a native engine."""
+    status = player_status(device)
+    lines = [f"Player root: {device}"]
+    if status["interrupted"]:
+        lines.append("An interrupted installation needs recovery. Choose Recover interrupted installation.")
+    lines.extend(note for note in status["notes"] if "rockbox-info" in note or "target" in note.lower())
+    lines.extend((f"Target: {status['target_name']}", f"Firmware version: {status['version']}"))
+    lines.extend(note for note in status["notes"] if note not in lines)
+    if status["layout"] is not None:
+        lines.append(f"PodBox library layout: {status['layout']}")
+        if not status["supported"]:
+            lines.append("PodBox preparation requires layout 5 on iPod Video or Classic.")
+        else:
+            lines.append("Target and layout match the preparation tools. Preview checks the selected operation.")
+    lines.extend(f"{label}: {state}" for label, state in status["files"].items())
     return "\n".join(lines)
 
 

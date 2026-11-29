@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import queue
 import re
 import shutil
@@ -68,6 +69,7 @@ except Exception:
 
 
 from . import __version__ as APP_VERSION
+from . import app_log
 from .album_dialog import AlbumDialog
 from .info_dialog import InformationDialog
 from .online_info import OnlineInformation
@@ -83,6 +85,7 @@ from .library import (FastLibraryScanner, LibraryDB, LibraryItem, artist_identit
                       choose_display_name, contains_audio_immediate, detect_artwork, display_name_score,
                       image_file_signature, immediate_subdirs, sample_audio_files)
 from .picker import PickerDialog  # noqa: F401
+from .player_content import _existing as pc_existing, fat_name as pc_fat_name, name_key as pc_name_key
 from .tag_editor import TagEditorDialog  # noqa: F401
 from .ui_theme import (C, app_icon_image, apply_style, blend, hex_to_rgb, make_fonts,  # noqa: F401
                        placeholder_art, rounded_fit, rounded_panel, shape_mask, shaped_thumbnail)
@@ -119,6 +122,11 @@ def friendly_reason(text: str) -> str:
 # ----------------------------------------------------------------------
 # Paths and config
 # ----------------------------------------------------------------------
+USER_GUIDE_URL = "https://github.com/cyberdeliaAI/rockbox-library-manager#readme"
+ISSUE_URL = "https://github.com/cyberdeliaAI/rockbox-library-manager/issues/new"
+PLAYER_CONTENT_TABS = ("games", "books", "playlists", "notes")   # Player tabs filled by one listing
+
+
 def local_app_dir() -> Path:
     """Reuse the existing Rockbox artwork config location for a seamless upgrade."""
     return engine.get_config_path().parent
@@ -136,21 +144,53 @@ def thumbnail_root() -> Path:
     return local_app_dir() / THUMB_DIRNAME
 
 
+GUI_CONFIG_VERSION = 1
+
+
+def migrate_gui_config(data: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade older settings in place; keep unknown keys and newer versions."""
+    version = data.get("config_version")
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        # Version 0 (before 1.6) used the same keys; the marker enables later migrations.
+        data["config_version"] = GUI_CONFIG_VERSION
+    return data
+
+
 def load_gui_config() -> dict[str, Any]:
     path = gui_config_path()
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        if not isinstance(data, dict):
+            raise ValueError("settings are not a JSON object")
+    except Exception as exc:
+        # Keep an unreadable file for recovery instead of overwriting it on the next save.
+        keep = path.with_name(f"{path.name}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}")
+        try:
+            os.replace(path, keep)
+            app_log.info(f"Unreadable settings were kept as {keep.name}: {exc}")
+        except OSError:
+            pass
         return {}
+    return migrate_gui_config(data)
 
 
 def save_gui_config(data: dict[str, Any]) -> None:
+    """Write settings atomically, so an interruption never leaves a truncated file."""
     path = gui_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    migrate_gui_config(data)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as fp:
+            fp.write(json.dumps(data, indent=2, ensure_ascii=False))
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def file_drop_to_path(data: str) -> Optional[Path]:
@@ -406,6 +446,7 @@ class ArtworkApp:
         self._build_ui()
         self._install_wheel_router()
         self._install_shortcuts()
+        self._build_menubar()
         self._install_log_tee()
         self._load_credentials_into_ui()
         self.refresh_counts()
@@ -416,6 +457,7 @@ class ArtworkApp:
         self.root.after(800, self._poll_device)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._show_update_result(self._update_result)
+        self._report_install_status()
         if self.auto_updates_var.get():
             self.root.after(1200, self.check_updates)
 
@@ -502,7 +544,7 @@ class ArtworkApp:
         self.nav_health.pack(fill="x")
 
         self._section_label(bar, "Tools", C["sidebar"], pady=(16, 4), padx=15)
-        self.nav_player = NavItem(bar, self.F, "Player tools", lambda: self.set_view("player"), count=False)
+        self.nav_player = NavItem(bar, self.F, "Player", lambda: self.set_view("player"), count=False)
         self.nav_player.pack(fill="x")
         self.nav_activity = NavItem(bar, self.F, "Activity log", lambda: self.set_view("activity"), count=False)
         self.nav_activity.pack(fill="x")
@@ -706,6 +748,14 @@ class ArtworkApp:
         self.edit_tags_btn.pack(fill="x", pady=(7, 0))
         self.album_details_btn = ttk.Button(self.detail_body, text="Album details…", command=self.open_album_details)
         self.album_details_btn.pack(fill="x", pady=(7, 0))
+        self.words_row = tk.Frame(self.detail_body, bg=C["panel"])
+        self.words_row.pack(fill="x", pady=(7, 0))
+        self.words_row.columnconfigure(0, weight=1, uniform="w")
+        self.words_row.columnconfigure(1, weight=1, uniform="w")
+        self.lyrics_btn = ttk.Button(self.words_row, text="Lyrics…", command=self.open_selected_lyrics)
+        self.lyrics_btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self.liner_notes_btn = ttk.Button(self.words_row, text="Liner notes…", command=self.open_selected_notes)
+        self.liner_notes_btn.grid(row=0, column=1, sticky="ew", padx=(3, 0))
         self.background_btn = ttk.Button(self.detail_body, text="Background information…", command=self.open_background)
         self.background_btn.pack(fill="x", pady=(7, 0))
         self.detail_hint = tk.Label(self.detail_body, text="", bg=C["panel"], fg=C["faint"], font=self.F.tiny,
@@ -804,18 +854,69 @@ class ArtworkApp:
         scroll.pack(fill="both", expand=True)
         body = tk.Frame(scroll.inner, bg=C["bg"], padx=24, pady=18)
         body.pack(fill="x")
-        tk.Label(body, text="Player tools", bg=C["bg"], fg=C["text"], font=self.F.h1).pack(anchor="w", pady=(0, 14))
+        self.player_body = body
+        header = tk.Frame(body, bg=C["bg"])
+        header.pack(fill="x", pady=(0, 14))
+        tk.Label(header, text="Player", bg=C["bg"], fg=C["text"], font=self.F.h1).pack(side="left")
+        self.player_refresh_btn = ttk.Button(header, text="Refresh", style="Small.TButton", command=self.refresh_player)
+        self.player_refresh_btn.pack(side="right")
+        self.player_add_btn = ttk.Button(header, text="Add to player…", style="Accent.TButton",
+                                         command=self.open_add_content)
+        self.player_add_btn.pack(side="right", padx=(0, 8))
+        self.player_sync_btn = ttk.Button(header, text="Sync…", command=self.open_sync)
+        self.player_sync_btn.pack(side="right", padx=(0, 8))
+        self._register_drop_target(body, lambda event: self.open_add_content(self._dropped_paths(event)))
+
+        card = self._settings_card(body, "Connected player", "")
+        self.player_summary = tk.Label(card, text="Checking the music folder…", bg=C["panel"], fg=C["text"],
+                                       font=self.F.body_b, anchor="w", justify="left", wraplength=760)
+        self.player_summary.pack(fill="x")
+        self.player_capacity = tk.Canvas(card, height=10, bg=C["input"], highlightthickness=0, bd=0)
+        self.player_capacity.pack(fill="x", pady=(10, 4))
+        self.player_capacity.bind("<Configure>", lambda _e: self._draw_player_capacity())
+        self.player_capacity_label = tk.Label(card, text="", bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w")
+        self.player_capacity_label.pack(fill="x")
+        self.player_details = tk.Label(card, text="", bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w",
+                                       justify="left", wraplength=760)
+        self.player_details.pack(fill="x", pady=(8, 0))
+        self.player_warning = tk.Label(card, text="", bg=C["panel"], fg=C["warn"], font=self.F.small_b, anchor="w",
+                                       justify="left", wraplength=760)
+        self.player_status: dict[str, Any] = {}
+        self._player_refreshing = False
+
+        self.player_tabs = Segmented(body, self.F, [("tools", "Tools"), ("games", "Games"), ("books", "E-books"),
+                                                    ("playlists", "Playlists"), ("notes", "Notes")], "tools",
+                                     command=self.set_player_tab)
+        self.player_tabs.pack(anchor="w", pady=(16, 0))
+        self.player_pages = tk.Frame(body, bg=C["bg"])
+        self.player_pages.pack(fill="x", pady=(12, 0))
+        tools = tk.Frame(self.player_pages, bg=C["bg"])
+        self.player_page_frames = {"tools": tools, "games": self._build_games_page(self.player_pages),
+                                   "books": self._build_books_page(self.player_pages),
+                                   "playlists": self._build_playlists_page(self.player_pages),
+                                   "notes": self._build_notes_page(self.player_pages)}
+        self.player_tab = "tools"
+        tools.pack(fill="x")
+        self.player_content: Any = None
+        self._player_content_loading = False
         sections = {
             "Player library": [
                 ("PodBox preparation…", self.open_podbox_tools,
                  "Inspect a player, prepare its database, artwork cache or sound index, and restore backups."),
                 ("Rockbox database…", self.open_rockbox_database,
                  "Apply reviewed tag changes to tracks already indexed in a Rockbox database."),
+                ("People pictures…", self.open_people_pictures,
+                 "Find featured artists, shared album artists and authors without a picture and fetch them."),
+                ("Known artists…", self.open_known_artists,
+                 "Keep names like \"Earth, Wind & Fire\" whole in guest credits (known_artists.txt)."),
             ],
             "Music and listening": [
+                ("Lyrics…", self.open_player_lyrics,
+                 "See which tracks have timed lyrics PodBox shows, and save missing ones as .lrc files."),
                 ("Prepare media…", self.open_media_tools, "Convert high-resolution FLAC and resize or replace covers."),
                 ("EQ Refit…", self.open_eq_refit, "Compare equalizer curves and export a new preset."),
-                ("Listening history…", self.open_listening_history, "Import a listening log and review listening statistics."),
+                ("Listening history…", self.open_listening_history,
+                 "Import .scrobbler.log or PodBox playback.log and review listening statistics."),
                 ("Audio integrity…", self.open_audio_integrity, "Check audio files with a full FFmpeg decode."),
             ],
         }
@@ -823,7 +924,7 @@ class ArtworkApp:
         # One button width for every card keeps the descriptions aligned across cards.
         button_width = max(len(label) for actions in sections.values() for label, _, _ in actions)
         for title, actions in sections.items():
-            card = self._settings_card(body, title, "")
+            card = self._settings_card(tools, title, "")
             rows = tk.Frame(card, bg=C["panel"])
             rows.pack(fill="x", pady=(8, 0))
             rows.columnconfigure(1, weight=1)
@@ -833,6 +934,492 @@ class ArtworkApp:
                 self.player_buttons.append(button)
                 tk.Label(rows, text=description, bg=C["panel"], fg=C["muted"], font=self.F.small,
                          anchor="w", justify="left", wraplength=470).grid(row=i, column=1, sticky="w", padx=(16, 0))
+
+    def _content_tree(self, parent: tk.Misc, columns: tuple[tuple[str, str, int], ...], *, tree_label: str = "",
+                      rowheight: int = 30) -> ttk.Treeview:
+        style = f"Content{rowheight}.Treeview"
+        st = ttk.Style()
+        st.configure(style, background=C["bg"], fieldbackground=C["bg"], foreground=C["text"],
+                     bordercolor=C["border"], rowheight=rowheight, relief="flat", font=self.F.small)
+        st.configure(style + ".Heading", background=C["panel"], foreground=C["muted"], font=self.F.small_b)
+        st.map(style, background=[("selected", C["accent_lo"])])
+        tree = ttk.Treeview(parent, columns=[c[0] for c in columns], show="tree headings" if tree_label else "headings",
+                            style=style, height=10, selectmode="extended")
+        if tree_label:
+            tree.heading("#0", text=tree_label)
+            tree.column("#0", width=260, stretch=True)
+        for key, text, width in columns:
+            tree.heading(key, text=text)
+            tree.column(key, width=width, stretch=key in ("location", "status", "title"))
+        tree.tag_configure("problem", foreground=C["warn"])
+        return tree
+
+    def _build_games_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("Add games…", lambda: self.open_add_content(kind="game")),
+                              ("Get games…", self.open_game_catalog),
+                              ("Back up saves…", self.backup_selected_saves),
+                              ("Remove…", lambda: self.remove_selected_content("games"))):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.games_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                   justify="left", wraplength=900)
+        self.games_note.pack(fill="x", pady=(0, 6))
+        self.games_tree = self._content_tree(page, (("author", "Author", 140), ("version", "Version", 70),
+                                                    ("location", "Location", 240), ("status", "Status", 260)),
+                                             tree_label="Game", rowheight=52)
+        self.games_tree.pack(fill="both", expand=True)
+        self._game_logos: list[Any] = []
+        return page
+
+    def _build_books_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("Add e-books…", lambda: self.open_add_content(kind="book")),
+                              ("Remove…", lambda: self.remove_selected_content("books"))):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.books_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                   justify="left", wraplength=900)
+        self.books_note.pack(fill="x", pady=(0, 6))
+        self.books_tree = self._content_tree(page, (("title", "Title", 220), ("author", "Author", 150),
+                                                    ("series", "Series", 140), ("format", "Format", 60),
+                                                    ("status", "Status", 200), ("location", "Location", 220)))
+        self.books_tree.pack(fill="both", expand=True)
+        return page
+
+    def _build_playlists_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("Add playlists…", lambda: self.open_add_content(kind="playlist")),
+                              ("Sync…", self.open_sync),
+                              ("Remove…", lambda: self.remove_selected_content("playlists"))):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.playlists_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                       justify="left", wraplength=900)
+        self.playlists_note.pack(fill="x", pady=(0, 6))
+        self.playlists_tree = self._content_tree(page, (("title", "Playlist", 260), ("tracks", "Tracks", 70),
+                                                        ("missing", "Missing", 70), ("status", "Status", 260),
+                                                        ("location", "Location", 240)))
+        self.playlists_tree.pack(fill="both", expand=True)
+        return page
+
+    def _build_notes_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=C["bg"])
+        bar = tk.Frame(page, bg=C["bg"])
+        bar.pack(fill="x", pady=(0, 8))
+        for text, command in (("New page…", self.new_notes_page), ("Edit…", self.edit_selected_notes),
+                              ("From Wikipedia…", self.open_wiki_notes),
+                              ("Remove…", lambda: self.remove_selected_content("notes")),
+                              ("Open Notes folder", self.open_notes_folder)):
+            ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
+        self.notes_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
+                                   justify="left", wraplength=900)
+        self.notes_note.pack(fill="x", pady=(0, 6))
+        self.notes_tree = self._content_tree(page, (("title", "Page", 260), ("kind", "Kind", 100),
+                                                    ("where", "Folder", 130), ("size", "Size", 70),
+                                                    ("status", "Status", 260), ("location", "Location", 260)))
+        self.notes_tree.pack(fill="both", expand=True)
+        self.notes_tree.bind("<Double-1>", lambda _e: self.edit_selected_notes())
+        return page
+
+    def open_sync(self) -> None:
+        from .content_dialog import SyncDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_sync_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        music = self._valid_music_root(silent=True)
+        on_player = music is not None and (Path(music).resolve() == device or device in Path(music).resolve().parents)
+        default = self.config.get("sync_source") or ("" if music is None or on_player else str(music))
+
+        def done() -> None:
+            self._persist_basic_config()
+            self.refresh_player()
+            self.player_content = None
+            if self.player_tab in PLAYER_CONTENT_TABS:
+                self.refresh_player_content()
+
+        self._sync_dialog = SyncDialog(self, device, library=default, on_done=done,
+                                       backups=local_app_dir() / "player-content-backups")
+
+    def set_player_tab(self, tab: str) -> None:
+        self.player_tab = tab
+        for key, frame in self.player_page_frames.items():
+            if key == tab:
+                frame.pack(fill="x")
+            else:
+                frame.pack_forget()
+        if tab in PLAYER_CONTENT_TABS and self.player_content is None:
+            self.refresh_player_content()
+
+    def _player_root(self) -> Optional[Path]:
+        status = (self.player_status or {}).get("status")
+        return Path(status["root"]) if status else None
+
+    def _dropped_paths(self, event: Any) -> list[Path]:
+        try:
+            return [Path(p) for p in self.root.tk.splitlist(event.data)]
+        except tk.TclError:
+            return []
+
+    def refresh_player_content(self) -> None:
+        device = self._player_root()
+        if device is None:
+            for note in (self.games_note, self.books_note):
+                note.configure(text="Connect the player and choose its music folder to list games and e-books.")
+            return
+        if self._player_content_loading:
+            return
+        self._player_content_loading = True
+        for note in (self.games_note, self.books_note):
+            note.configure(text="Reading games and e-books on the player…")
+
+        def work() -> None:
+            from . import pbg, player_content
+            try:
+                index = player_content.scan_content(device)
+                from . import playlists as playlist_module
+                from . import sync as sync_module
+                index.playlists = playlist_module.list_player_playlists(device)
+                from . import notes as notes_module
+                index.pages = notes_module.read_pages(device, index.notes)
+                try:
+                    index.synced = {player_content.name_key(p) for p in sync_module.load_manifest(device)["files"]}
+                except sync_module.SyncError:
+                    index.synced = set()
+                logos = {}
+                for game in index.games:
+                    try:
+                        image = pbg.logo_image((device / game.relative.lstrip("/")).read_bytes()) if game.cart else None
+                    except (pbg.CartError, OSError):
+                        image = None
+                    logos[game.relative] = image
+                result: Any = (index, logos)
+            except Exception as exc:
+                result = exc
+            self.ui_queue.put(("ui_callback", (self._show_player_content, (result,))))
+
+        threading.Thread(target=work, name="player-content-list", daemon=True).start()
+
+    def _show_player_content(self, result: Any) -> None:
+        self._player_content_loading = False
+        self.games_tree.delete(*self.games_tree.get_children())
+        self.books_tree.delete(*self.books_tree.get_children())
+        self.playlists_tree.delete(*self.playlists_tree.get_children())
+        self.notes_tree.delete(*self.notes_tree.get_children())
+        if isinstance(result, Exception):
+            for note in (self.games_note, self.books_note, self.playlists_note, self.notes_note):
+                note.configure(text=f"Could not read the player: {result}")
+            return
+        index, logos = result
+        current = self._player_root()
+        if current is None or Path(index.device).resolve() != current.resolve():
+            self.player_content = None  # The player changed while it was being read; read the current one.
+            if current is not None:
+                self.refresh_player_content()
+            return
+        self.player_content = index
+        self._game_logos = []
+        for game in index.games:
+            image = logos.get(game.relative)
+            photo = ImageTk.PhotoImage(image) if image is not None else ""
+            if photo:
+                self._game_logos.append(photo)
+            cart = game.cart
+            status = game.error or "; ".join(game.notes) or ("Built in" if game.builtin else "Ready")
+            self.games_tree.insert("", "end", iid=game.relative, text=f"  {game.name}", image=photo,
+                                   tags=("problem",) if game.error or game.notes else (),
+                                   values=(cart.author if cart else "", cart.version if cart else "", game.relative,
+                                           status))
+        user_games = sum(not g.builtin for g in index.games)
+        self.games_note.configure(text=f"{user_games} game(s) on the player, {len(index.games) - user_games} built in. "
+                                       + " ".join(index.warnings), fg=C["warn"] if index.warnings else C["muted"])
+        for entry in index.books:
+            book = entry.book
+            status = entry.error or ("; ".join(book.problems) if book and book.problems else
+                                     "; ".join(book.warnings) if book and book.warnings else "Readable")
+            series = f"{book.series} {book.series_index}".strip() if book else ""
+            self.books_tree.insert("", "end", iid=entry.relative, tags=("problem",) if entry.error or (
+                book and book.problems) else (), values=(
+                (book.title if book else "") or Path(entry.relative).stem, ", ".join(book.authors) if book else "",
+                series, book.format if book else Path(entry.relative).suffix[1:].upper(), status, entry.relative))
+        self.books_note.configure(text=f"{len(index.books)} e-book(s) on the player. Reading positions stay on the "
+                                       "player; moving or renaming a book there resets its place.")
+        self.playlists_tree.delete(*self.playlists_tree.get_children())
+        for playlist in index.playlists:
+            from .player_content import name_key
+            managed = name_key(playlist.relative) in index.synced
+            status = playlist.error or ("Missing tracks" if playlist.missing else "Complete")
+            self.playlists_tree.insert("", "end", iid=playlist.relative, tags=("problem",) if playlist.error or
+                                       playlist.missing else (), values=(
+                Path(playlist.relative).stem, len(playlist.entries), len(playlist.missing),
+                status + (" · kept up to date by Sync" if managed else ""), playlist.relative))
+        self.playlists_note.configure(text=f"{len(index.playlists)} playlist(s) in /Playlists. Tracks are checked the "
+                                           "way PodBox reads the playlist.")
+        self._show_notes_pages(getattr(index, "pages", None))
+
+    def _show_notes_pages(self, pages: Any) -> None:
+        from .notes import ENABLE_HINT
+        self.notes_tree.delete(*self.notes_tree.get_children())
+        if pages is None:
+            return
+        kinds = {"album": "Album notes", "person": "Biography", "other": "Other"}
+        for page in pages.pages:
+            status = page.note or ("Used by the player" if page.used else "")
+            if page.source != "yours":
+                status = f"{status} · written by {page.source}".strip(" ·")
+            self.notes_tree.insert("", "end", iid=page.relative, tags=() if page.used and not page.note else ("problem",),
+                                   values=(page.name, kinds[page.kind], page.folder, format_bytes(page.size), status,
+                                           page.relative))
+        text = (f"{len(pages.pages)} page(s): album notes in /Notes/Albums, biographies in /Notes/People and "
+                "notes.md or bio.md beside the music. ")
+        if pages.enabled is False:
+            text += f"Liner notes are off on the player; turn them on in {ENABLE_HINT}."
+        elif pages.enabled is None:
+            text += "The player's settings file wasn't found, so whether liner notes are on is unknown."
+        else:
+            text += "Liner notes are on."
+        self.notes_note.configure(text=text, fg=C["warn"] if pages.enabled is not True else C["muted"])
+
+    def open_add_content(self, paths: Optional[list[Path]] = None, kind: str = "") -> None:
+        from .content_dialog import AddContentDialog
+        device = self._player_root()
+        if device is None:
+            messagebox.showinfo(APP_NAME, "Connect the player and choose its Music folder first (Music folder… in "
+                                "the sidebar). The player root must contain .rockbox.", parent=self.root)
+            return
+        previous = getattr(self, "_add_content_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            if paths:
+                previous.add_paths(paths)
+            return
+        if not paths and kind:
+            types = {"game": [("PodBox games", "*.pbg")], "playlist": [("Playlists", "*.m3u8 *.m3u")],
+                     "book": [("E-books", " ".join("*" + e for e in (".epub", ".fb2", ".mobi", ".azw3", ".azw",
+                                                                      ".prc", ".pdb")))]}[kind]
+            names = filedialog.askopenfilenames(parent=self.root, title="Choose files to add to the player",
+                                                filetypes=types + [("All files", "*")])
+            if not names:
+                return
+            paths = [Path(n) for n in names]
+
+        def done() -> None:
+            self.refresh_player()
+            self.player_content = None
+            if self.player_tab in PLAYER_CONTENT_TABS:
+                self.refresh_player_content()
+
+        self._add_content_dialog = AddContentDialog(self, device, paths, backups=local_app_dir() / "player-content-backups",
+                                                    on_done=done)
+
+    def open_people_pictures(self) -> None:
+        from .content_dialog import PeopleDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_people_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        self._people_dialog = PeopleDialog(self, device, work=local_app_dir() / "people-pictures",
+                                           engine_args=self._engine_args(device), open_folder=open_in_file_manager)
+
+    def open_known_artists(self) -> None:
+        from .content_dialog import KnownArtistsDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_known_artists_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        self._known_artists_dialog = KnownArtistsDialog(self, device, backups=local_app_dir() / "player-content-backups")
+
+    def open_game_catalog(self) -> None:
+        from .content_dialog import GameCatalogDialog
+        if self._player_root() is None:
+            self.open_add_content()
+            return
+        self._game_catalog = GameCatalogDialog(self, local_app_dir() / "game-downloads",
+                                               lambda paths: self.open_add_content(paths))
+
+    def _listed_player(self) -> Optional[Path]:
+        """The player the Games/E-books lists were read from, only while it is still the current one."""
+        index, current = self.player_content, self._player_root()
+        if index is None or current is None or Path(index.device).resolve() != current.resolve():
+            return None
+        return Path(index.device)
+
+    def _selected_content(self, kind: str) -> list[str]:
+        tree = {"games": self.games_tree, "books": self.books_tree, "playlists": self.playlists_tree,
+                "notes": self.notes_tree}[kind]
+        return [iid for iid in tree.selection() if not iid.casefold().startswith("/.rockbox/")]
+
+    def _run_player_task(self, text: str, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
+        if not self.operation_lock.acquire(blocking=False):
+            self.toast.show("Wait for the current operation to finish.", "warn")
+            return
+        self._set_busy("player_content", text)
+        self.cancel_btn.state(["disabled"])
+
+        def worker() -> None:
+            try:
+                result = work()
+            except Exception as exc:
+                result = exc
+            self.ui_queue.put(("ui_callback", (finish, (result,))))
+
+        def finish(result: Any) -> None:
+            self.operation_lock.release()
+            self._end_busy("Ready")
+            done(result)
+
+        threading.Thread(target=worker, name="player-task", daemon=True).start()
+
+    def remove_selected_content(self, kind: str) -> None:
+        from . import player_content
+        device, relatives = self._listed_player(), self._selected_content(kind)
+        if device is None or not relatives:
+            self.toast.show("Select games, e-books, playlists or notes pages on the player first (built-in "
+                            "games cannot be removed).", "warn")
+            return
+        backups = local_app_dir() / "player-content-backups"
+        noun = {"games": "game", "books": "e-book", "playlists": "playlist", "notes": "notes page"}[kind]
+        if not messagebox.askyesno(APP_NAME, f"Remove {len(relatives)} {noun}(s) from the player?\n\nEach file is "
+                                   f"first copied to a verified local backup in\n{backups}\nand can be copied back "
+                                   "later. Saved games, scores and reading positions on the player are not changed.",
+                                   parent=self.root):
+            return
+
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                messagebox.showerror(APP_NAME, str(result), parent=self.root)
+                return
+            self.log_app(f"Removed {len(relatives)} {noun}(s) from the player; backup: {result}")
+            self.toast.show(f"Removed {len(relatives)} {noun}(s). Backup kept on this computer.", "ok")
+            self.refresh_player_content()
+
+        self._run_player_task(f"Backing up and removing {noun}s…",
+                              lambda: player_content.remove_content(device, relatives, backups), done)
+
+    def backup_selected_saves(self) -> None:
+        from . import player_content
+        device = self._listed_player()
+        index = self.player_content
+        selected = set(self.games_tree.selection())
+        ids = sorted({g.cart.cart_id for g in (index.games if index else []) if g.cart and
+                      (g.relative in selected or not selected)})
+        if device is None or not ids:
+            self.toast.show("No games with saves were found.", "warn")
+            return
+
+        def done(result: Any) -> None:
+            if isinstance(result, Exception):
+                messagebox.showerror(APP_NAME, str(result), parent=self.root)
+                return
+            folder, count = result
+            self.log_app(f"Backed up {count} game save file(s) to {folder}")
+            messagebox.showinfo(APP_NAME, f"Backed up {count} save, score, option and data file(s) for {len(ids)} "
+                                f"game(s) to:\n{folder}", parent=self.root)
+            open_in_file_manager(folder)
+
+        self._run_player_task("Backing up game saves…", lambda: player_content.backup_game_saves(
+            device, ids, local_app_dir() / "player-content-backups"), done)
+
+    def refresh_player(self) -> None:
+        """Read the connected player's fixed paths in the background; never walks the music."""
+        if self._player_refreshing:
+            return
+        self._player_refreshing = True
+        self.player_refresh_btn.state(["disabled"])
+        music = self._valid_music_root(silent=True)
+        backups = local_app_dir() / "podbox-library-backups"
+
+        def work() -> None:
+            from . import podbox_tools
+            from .rockbox_database import DatabaseError, discover_device
+            result: dict[str, Any] = {"music": str(music) if music else ""}
+            try:
+                device = discover_device(music) if music else None
+                if device is not None:
+                    result["status"] = podbox_tools.player_status(device)
+                    usage = shutil.disk_usage(device)
+                    result["usage"] = (usage.total, usage.used, usage.free)
+                stamps = sorted(p.name[:15] for p in backups.iterdir()
+                                if p.is_dir() and re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{8}", p.name)) if backups.is_dir() else []
+                result["backup"] = stamps[-1] if stamps else ""
+            except (DatabaseError, podbox_tools.PodBoxError, OSError) as exc:
+                result["error"] = str(exc)
+            self.ui_queue.put(("ui_callback", (self._show_player_status, (result,))))
+
+        threading.Thread(target=work, name="player-status", daemon=True).start()
+
+    def _show_player_status(self, result: dict[str, Any]) -> None:
+        self._player_refreshing = False
+        self.player_refresh_btn.state(["!disabled"])
+        previous = (self.player_status or {}).get("status") or {}
+        self.player_status = result
+        current = result.get("status") or {}
+        if previous.get("root") != current.get("root"):
+            self.player_content = None
+            if self.player_tab in ("games", "books", "playlists"):
+                self.refresh_player_content()
+        status = result.get("status")
+        self.player_warning.pack_forget()
+        if not status:
+            self.player_summary.configure(text="No player found" if result.get("music") else "No music folder selected")
+            hint = result.get("error") or ("Connect the iPod and choose its Music folder with Music folder… in the "
+                                           "sidebar. The player root must contain .rockbox.")
+            self.player_details.configure(text=hint)
+            self.player_capacity_label.configure(text="")
+            self._draw_player_capacity()
+            return
+        name = status.get("name") or Path(status["root"]).name or status["root"]
+        self.player_summary.configure(text=f"{name}  ·  {status['target_name']}  ·  firmware {status['version']}")
+        total, used, free = result.get("usage") or (0, 0, 0)
+        self.player_capacity_label.configure(
+            text=f"{format_bytes(free)} free of {format_bytes(total)}" if total else "Storage size unavailable")
+        self._draw_player_capacity()
+        layout = status.get("layout")
+        backup = result.get("backup") or ""
+        backup_text = f"{backup[:4]}-{backup[4:6]}-{backup[6:8]} {backup[9:11]}:{backup[11:13]}" if backup else "none yet"
+        files = status.get("files", {})
+        lines = [f"PodBox layout: {layout if layout is not None else 'not initialized'}"
+                 + ("  ·  supported by PodBox preparation" if status.get("supported") else ""),
+                 f"PodBox database: {files.get('PodBox database master', 'Absent')}  ·  "
+                 f"Rockbox database: {files.get('Rockbox database master', 'Absent')}",
+                 f"Sound index: {files.get('PodBox sound index', 'Absent')}  ·  "
+                 f"Artwork cache: {files.get('PodBox artwork cache directory', 'Absent')}",
+                 f"Last local PodBox library backup: {backup_text}",
+                 f"Root: {status['root']}"]
+        self.player_details.configure(text="\n".join(lines))
+        warnings = list(status.get("notes", []))
+        if status.get("interrupted"):
+            warnings.insert(0, "An interrupted installation needs recovery: open PodBox preparation… and choose "
+                               "Recover interrupted installation.")
+        if warnings:
+            self.player_warning.configure(text="\n".join(warnings))
+            self.player_warning.pack(fill="x", pady=(8, 0))
+
+    def _draw_player_capacity(self) -> None:
+        canvas = self.player_capacity
+        canvas.delete("all")
+        total, used, _free = (self.player_status or {}).get("usage") or (0, 0, 0)
+        width = max(1, canvas.winfo_width())
+        if total:
+            fraction = min(1.0, max(0.0, used / total))
+            canvas.create_rectangle(0, 0, int(width * fraction), 10, fill=C["warn"] if fraction > .95 else C["accent"],
+                                    width=0)
 
     def open_rockbox_database(self) -> None:
         root = self._valid_music_root(silent=False)
@@ -972,7 +1559,7 @@ class ArtworkApp:
         self.output_size_var.trace_add("write", lambda *_a: self._mark_settings_dirty())
 
         media_card = self._settings_card(left, "Prepare media for PodBox",
-            "Scan hi-res FLAC and artwork sizes. Preview and select files before converting or resizing; find better sources for small artwork.")
+            "Defaults for Player → Tools → Prepare media…: backups of originals and the FFmpeg used for FLAC conversion.")
         ttk.Checkbutton(media_card, text="Back up originals before converting or resizing",
                         variable=self.media_backup_var).pack(anchor="w")
         self._field_label(media_card, "Local backup folder", "Applies to media conversion and resizing. Rockbox database backups remain mandatory.")
@@ -989,8 +1576,7 @@ class ArtworkApp:
             var.trace_add("write", lambda *_a: self._mark_settings_dirty())
         media_buttons = tk.Frame(media_card, bg=C["panel"])
         media_buttons.pack(fill="x", pady=(12, 0))
-        ttk.Button(media_buttons, text="Scan and prepare…", command=self.open_media_tools).pack(side="left")
-        ttk.Button(media_buttons, text="Open backups", command=lambda: open_in_file_manager(Path(self.media_backup_path_var.get()).expanduser())).pack(side="left", padx=(7, 0))
+        ttk.Button(media_buttons, text="Open backups", command=lambda: open_in_file_manager(Path(self.media_backup_path_var.get()).expanduser())).pack(side="left")
 
         store = self._settings_card(left, "Local data", "Index and thumbnails are stored on this computer.")
         self._field_label(store, "Database")
@@ -1008,22 +1594,20 @@ class ArtworkApp:
                    command=lambda: open_in_file_manager(local_app_dir())).pack(side="left", padx=(7, 0))
         ttk.Button(store, text="Rebuild database", style="Small.TButton",
                    command=self.rebuild_database).pack(anchor="w", pady=(7, 0))
+        self._field_label(store, "Application log")
+        tk.Label(store, text=str(app_log.log_directory(local_app_dir()) / app_log.LOG_FILENAME), bg=C["panel"],
+                 fg=C["muted"], font=self.F.tiny, anchor="w", justify="left", wraplength=390).pack(fill="x")
+        tk.Label(store, text="Private diagnostics for error reports; kept on this computer, credentials masked.",
+                 bg=C["panel"], fg=C["faint"], font=self.F.tiny, anchor="w", justify="left",
+                 wraplength=390).pack(fill="x")
+        self.open_log_btn = ttk.Button(store, text="Open log folder", style="Small.TButton",
+                                       command=self.open_log_folder)
+        self.open_log_btn.pack(anchor="w", pady=(7, 0))
 
-        device_db = self._settings_card(left, "Rockbox database", "Update the iPod database after editing tags, with verified local backups.")
-        ttk.Button(device_db, text="Rockbox database…", command=self.open_rockbox_database).pack(anchor="w")
-
-        podbox = self._settings_card(left, "Rockbox tools", "Build/update the database, prepare the player artwork cache and run soundscan. Requires supported PodBox layout 5; includes local previews and backups.")
-        ttk.Button(podbox, text="Rockbox preparation tools…", command=self.open_podbox_tools).pack(anchor="w")
-        eq = self._settings_card(left, "EQ Refit", "Compare EQ response curves and export a new preset with fewer active bands. Guest-credit suggestions are in Album details → Guest credits.")
-        ttk.Button(eq, text="EQ Refit…", command=self.open_eq_refit).pack(anchor="w")
-
-        listening = self._settings_card(left, "Listening history", "Import a reviewed .scrobbler.log, view local statistics and export history. Last.fm / ListenBrainz sending is optional and always manual.")
-        ttk.Button(listening, text="Listening history and statistics…", command=self.open_listening_history).pack(anchor="w")
-        integrity = self._settings_card(left, "Audio integrity", "Run a separate, read-only full decode with external FFmpeg. This can take much longer than the normal scan and does not repair or normalize music.")
-        ttk.Button(integrity, text="Check audio integrity…", command=self.open_audio_integrity).pack(anchor="w")
 
         update_card = self._settings_card(right, "Application updates",
-            "Check GitHub for a newer stable version. Open its release page in your browser to review changes and downloads.")
+            "Check GitHub for a newer stable version, read its release notes and get a download verified "
+            "against GitHub's published SHA-256 digest. Installing is always a separate, explicit step.")
         ttk.Checkbutton(update_card, text="Check automatically (at most once a day)",
                         variable=self.auto_updates_var, command=self._toggle_auto_updates).pack(anchor="w")
         self.update_status = tk.Label(update_card, text=f"Installed: {APP_VERSION}", bg=C["panel"],
@@ -1035,6 +1619,12 @@ class ArtworkApp:
         self.update_check_btn.pack(side="left")
         self.update_open_btn = ttk.Button(update_row, text="View releases ↗", command=self.open_update_release)
         self.update_open_btn.pack(side="left", padx=(7, 0))
+        self.update_notes_btn = ttk.Button(update_row, text="Release notes…", command=self.show_release_notes)
+        self.update_notes_btn.pack(side="left", padx=(7, 0))
+        self.update_notes_btn.state(["disabled"])
+        self.update_install_btn = ttk.Button(update_card, text="Download update…", style="Accent.TButton",
+                                             command=self.start_update_install)
+        self._update_install_running = False
 
         src = self._settings_card(right, "Online sources",
                                   "MusicBrainz, Cover Art Archive, Deezer, Apple Music and TheAudioDB work "
@@ -1178,6 +1768,140 @@ class ArtworkApp:
         bind(f"<{MOD}-comma>", lambda: self.set_view("settings"))
         bind(f"<{MOD}-equal>", lambda: self.set_zoom(self.zoom + 20))
         bind(f"<{MOD}-minus>", lambda: self.set_zoom(self.zoom - 20))
+
+    def shortcut_list(self) -> list[tuple[str, str]]:
+        return [(f"{MOD_LABEL}F", "Search the library"), (f"{MOD_LABEL}R", "Scan the library"),
+                (f"{MOD_LABEL}O", "Choose an image file for the selected item"),
+                (f"{MOD_LABEL}V", "Paste an image or image URL"), (f"{MOD_LABEL}S", "Save the chosen artwork"),
+                (f"{MOD_LABEL}L", "Show the activity log"), (f"{MOD_LABEL},", "Open Settings"),
+                (f"{MOD_LABEL}=  /  {MOD_LABEL}-", "Larger / smaller thumbnails")]
+
+    def _build_menubar(self) -> None:
+        """Application menus: every tool is also reachable from the sidebar views."""
+        menubar = tk.Menu(self.root)
+        if IS_MAC:
+            app_menu = tk.Menu(menubar, name="apple", tearoff=False)
+            app_menu.add_command(label=f"About {APP_NAME}", command=self.show_about)
+            menubar.add_cascade(menu=app_menu)
+            try:
+                self.root.createcommand("tk::mac::ShowPreferences", lambda: self.set_view("settings"))
+            except tk.TclError:
+                pass
+        file_menu = tk.Menu(menubar, tearoff=False)
+        file_menu.add_command(label="Choose music folder…", command=self.choose_music_root)
+        file_menu.add_command(label="Scan library", accelerator=f"{MOD_LABEL}R", command=self.scan_library)
+        if not IS_MAC:
+            file_menu.add_separator()
+            file_menu.add_command(label="Settings", accelerator=f"{MOD_LABEL},", command=lambda: self.set_view("settings"))
+            file_menu.add_separator()
+            file_menu.add_command(label="Quit", command=self.on_close)
+        menubar.add_cascade(label="File", menu=file_menu)
+        player_menu = tk.Menu(menubar, tearoff=False)
+        player_menu.add_command(label="Player overview", command=lambda: self.set_view("player"))
+        player_menu.add_separator()
+        for label, command in (("Add to player…", self.open_add_content), ("Sync with player…", self.open_sync),
+                               ("People pictures…", self.open_people_pictures),
+                               ("Known artists…", self.open_known_artists),
+                               ("Lyrics…", self.open_player_lyrics),
+                               ("New notes page…", self.new_notes_page),
+                               ("PodBox preparation…", self.open_podbox_tools),
+                               ("Rockbox database…", self.open_rockbox_database),
+                               ("Prepare media…", self.open_media_tools), ("EQ Refit…", self.open_eq_refit),
+                               ("Listening history…", self.open_listening_history),
+                               ("Audio integrity…", self.open_audio_integrity)):
+            player_menu.add_command(label=label, command=command)
+        menubar.add_cascade(label="Player", menu=player_menu)
+        help_menu = tk.Menu(menubar, name="help", tearoff=False)
+        help_menu.add_command(label="Welcome guide…", command=self.show_welcome)
+        help_menu.add_command(label="Keyboard shortcuts…", command=self.show_shortcuts)
+        help_menu.add_separator()
+        help_menu.add_command(label="User guide ↗", command=lambda: webbrowser.open(USER_GUIDE_URL))
+        help_menu.add_command(label="Report an issue ↗", command=lambda: webbrowser.open(ISSUE_URL))
+        help_menu.add_separator()
+        help_menu.add_command(label="Open log folder", command=self.open_log_folder)
+        if not IS_MAC:
+            help_menu.add_command(label=f"About {APP_NAME}", command=self.show_about)
+        menubar.add_cascade(label="Help", menu=help_menu)
+        self.root.configure(menu=menubar)
+        self.menubar, self.player_menu, self.help_menu = menubar, player_menu, help_menu
+
+    def show_about(self) -> None:
+        messagebox.showinfo(APP_NAME, f"{APP_NAME} {APP_VERSION}\n\nA desktop companion for Rockbox and PodBox.\n"
+                            "Licensed under GPL-2.0-only.\n\nhttps://github.com/cyberdeliaAI/rockbox-library-manager",
+                            parent=self.root)
+
+    def _dialog(self, title: str, size: str) -> tk.Toplevel:
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.configure(bg=C["panel"])
+        win.transient(self.root)
+        win.geometry(size)
+        return win
+
+    def show_shortcuts(self) -> None:
+        win = self._dialog("Keyboard shortcuts", "460x360")
+        grid = tk.Frame(win, bg=C["panel"], padx=18, pady=16)
+        grid.pack(fill="both", expand=True)
+        for row, (keys, action) in enumerate(self.shortcut_list()):
+            tk.Label(grid, text=keys, bg=C["panel"], fg=C["text"], font=self.F.small_b, anchor="w").grid(
+                row=row, column=0, sticky="w", pady=3)
+            tk.Label(grid, text=action, bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w").grid(
+                row=row, column=1, sticky="w", padx=(18, 0), pady=3)
+        ttk.Button(win, text="Close", command=win.destroy).pack(anchor="e", padx=18, pady=(0, 14))
+        self._shortcuts_window = win
+
+    def show_welcome(self) -> None:
+        """A short first-run guide; it can be reopened from Help and changes nothing on its own."""
+        previous = getattr(self, "_welcome_window", None)
+        if previous is not None and previous.winfo_exists():
+            previous.lift()
+            return
+        win = self._dialog(f"Welcome to {APP_NAME}", "620x560")
+        body = tk.Frame(win, bg=C["panel"], padx=22, pady=18)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text=f"Welcome to {APP_NAME}", bg=C["panel"], fg=C["text"], font=self.F.title,
+                 anchor="w").pack(fill="x")
+        tk.Label(body, text="Four steps to a tidy Rockbox or PodBox library. Nothing is written until you start a "
+                            "tool and confirm its reviewed changes.", bg=C["panel"], fg=C["muted"], font=self.F.small,
+                 anchor="w", justify="left", wraplength=560).pack(fill="x", pady=(4, 12))
+        root_label = tk.StringVar(value=self.music_root_var.get().strip() or "Not chosen yet")
+
+        def choose() -> None:
+            self.choose_music_root()
+            root_label.set(self.music_root_var.get().strip() or "Not chosen yet")
+
+        steps = (
+            ("1  Choose your music folder", "Pick the Music folder on the connected iPod, or a library on this computer."),
+            ("2  Find artwork", "Missing covers are listed under Browse. Artwork is written as square baseline JPEG "
+                                f"({self.output_name}); change the name and size in Settings."),
+            ("3  Look after the player", "Player shows firmware, storage and backups, and opens PodBox preparation, "
+                                         "the Rockbox database updater, media preparation and listening history."),
+            ("4  Stay up to date", "Checking for new versions is optional. You can always check manually in Settings."),
+        )
+        for index, (title, text) in enumerate(steps):
+            step = tk.Frame(body, bg=C["panel"])
+            step.pack(fill="x", pady=6)
+            tk.Label(step, text=title, bg=C["panel"], fg=C["text"], font=self.F.body_b, anchor="w").pack(fill="x")
+            tk.Label(step, text=text, bg=C["panel"], fg=C["muted"], font=self.F.small, anchor="w", justify="left",
+                     wraplength=560).pack(fill="x")
+            if index == 0:
+                row = tk.Frame(step, bg=C["panel"])
+                row.pack(fill="x", pady=(4, 0))
+                ttk.Button(row, text="Choose music folder…", command=choose).pack(side="left")
+                tk.Label(row, textvariable=root_label, bg=C["panel"], fg=C["faint"], font=self.F.tiny,
+                         anchor="w").pack(side="left", padx=(10, 0))
+            if index == 3:
+                ttk.Checkbutton(step, text="Check automatically (at most once a day)", variable=self.auto_updates_var,
+                                command=self._toggle_auto_updates).pack(anchor="w", pady=(4, 0))
+
+        def done() -> None:
+            self.config["first_run_done"] = True
+            self._persist_basic_config()
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", done)
+        ttk.Button(win, text="Get started", style="Accent.TButton", command=done).pack(anchor="e", padx=22, pady=(0, 16))
+        self._welcome_window = win
 
     def _register_drop_target(self, widget: tk.Misc, on_drop: Callable[[Any], None],
                               on_hover: Optional[Callable[[Any, bool], None]] = None) -> None:
@@ -1598,6 +2322,153 @@ class ArtworkApp:
             return
         self._information_dialog = InformationDialog(self, item.kind, item.artist, item.album if item.kind == "album" else "")
 
+    # -- lyrics and liner notes -----------------------------------------------------------------
+    def _lyrics_top(self, folder: Path) -> Path:
+        """Where PodBox's lyrics search stops: the player's root, else the music folder."""
+        folder = Path(folder).resolve()
+        for parent in (folder, *folder.parents):
+            if (parent / ".rockbox").is_dir():
+                return parent
+        music = self._valid_music_root(silent=True)
+        if music is not None and (Path(music).resolve() == folder or Path(music).resolve() in folder.parents):
+            return Path(music).resolve()
+        return folder
+
+    def open_lyrics(self, folders: list[Path], title: str) -> None:
+        from .lyrics_dialog import LyricsDialog
+        folders = [Path(f).resolve() for f in folders if Path(f).is_dir()]
+        if not folders:
+            self.toast.show("That folder is not available.", "warn")
+            return
+        previous = getattr(self, "_lyrics_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            self.toast.show("A Lyrics window is already open; close it to check other music.", "warn")
+            return
+        self._lyrics_dialog = LyricsDialog(self, folders, self._lyrics_top(folders[0]), title,
+                                           cache=local_app_dir() / "lyrics-lookups.json")
+
+    def open_selected_lyrics(self) -> None:
+        item = self.db.get_item(self.selected_item_id or -1)
+        if item is None:
+            return
+        if item.kind == "album":
+            folder = self.item_folder(item)
+            folders = [folder] if folder else []
+            title = f"{item.album} — {item.artist}"
+        else:
+            folders = [f for f in (self.item_folder(p) for p in self.physical_items_for(item)) if f]
+            title = item.artist
+        self.open_lyrics(folders, title)
+
+    def open_player_lyrics(self) -> None:
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        music = pc_existing(device, "/Music")
+        self.open_lyrics([music if music is not None else device], "Lyrics on the player")
+
+    def open_selected_notes(self) -> None:
+        item = self.db.get_item(self.selected_item_id or -1)
+        folder = self.item_folder(item) if item else None
+        if not item or item.kind != "album" or not folder:
+            return
+        self.open_album_notes(folder, item.artist, item.album)
+
+    def open_album_notes(self, folder: Path, artist: str, album: str) -> None:
+        """notes.md beside the music: PodBox reads it as the page "Artist - Album", and it travels with the album."""
+        from .notes_dialog import NotesEditor
+        folder = Path(folder)
+        names = {pc_name_key(n): n for n in os.listdir(folder)} if folder.is_dir() else {}
+        existing = next((folder / names[k] for k in ("notes.md", "notes.txt") if k in names), None)
+        target = existing or folder / "notes.md"
+        top = self._lyrics_top(folder)
+        device = top if (top / ".rockbox").is_dir() else None
+        if device is not None:
+            label = (f"Beside the music on the player, in {target}. A page for the same album in /Notes is used "
+                     "instead.")
+        elif target.suffix.casefold() == ".md":
+            label = (f"Beside the music, in {target}. It goes to the player with the album when you add or sync "
+                     "it; a page for the same album in /Notes on the player is used instead.")
+        else:
+            label = (f"Beside the music, in {target}. PodBox reads notes.txt, but Add to player and Sync copy only "
+                     "notes.md, so copy this file to the player yourself or save it as notes.md.")
+        self._notes_editor = NotesEditor(self, target, label=label, kind="album", name=f"{artist} - {album}",
+                                         backups=local_app_dir() / "notes-backups", device=device,
+                                         album_folder=folder, artist=artist, album=album)
+
+    def new_notes_page(self) -> None:
+        from .notes_dialog import NewPageDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        self._new_page_dialog = NewPageDialog(self, device, on_open=lambda relative, kind, name, _folder:
+                                              self._open_player_page(device, relative, kind, name))
+
+    def edit_selected_notes(self) -> None:
+        device, selected = self._listed_player(), self._selected_content("notes")
+        pages = getattr(self.player_content, "pages", None)
+        page = next((p for p in (pages.pages if pages else []) if p.relative in selected), None)
+        if device is None or page is None:
+            self.toast.show("Select a notes page on the player first.", "warn")
+            return
+        self._open_player_page(device, page.relative, page.kind, page.name)
+
+    def _open_player_page(self, device: Path, relative: str, kind: str, name: str) -> None:
+        from . import notes as notes_module
+        from .notes_dialog import NotesEditor
+        existing = pc_existing(device, relative)
+        target = existing or device.joinpath(*Path(relative.lstrip("/")).parts)
+        album_folder, artist, album = None, "", ""
+        if kind == "album":
+            artist, _, album = name.partition(" - ")
+            if target.name.rpartition(".")[0].casefold() == "notes":
+                album_folder = target.parent
+            elif album:
+                album_folder = pc_existing(device, f"/Music/{pc_fat_name(artist, 'Unknown Artist')}/"
+                                                   f"{pc_fat_name(album, 'Unknown Album')}")
+        elif kind == "person":
+            artist = name
+        template = "" if existing else notes_module.PERSON_TEMPLATE if kind == "person" else ""
+
+        def saved() -> None:
+            self.player_content = None
+            if self.player_tab in PLAYER_CONTENT_TABS:
+                self.refresh_player_content()
+
+        self._notes_editor = NotesEditor(self, target, label=f"On the player, {relative}", kind=kind, name=name,
+                                         backups=local_app_dir() / "notes-backups", device=device,
+                                         template=template, album_folder=album_folder, artist=artist, album=album,
+                                         on_saved=saved)
+
+    def open_wiki_notes(self) -> None:
+        from .notes_dialog import WikiNotesDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_wiki_notes_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+
+        def saved() -> None:
+            self.player_content = None
+            if self.player_tab in PLAYER_CONTENT_TABS:
+                self.refresh_player_content()
+
+        self._wiki_notes_dialog = WikiNotesDialog(self, device, on_saved=saved)
+
+    def open_notes_folder(self) -> None:
+        device = self._player_root()
+        folder = pc_existing(device, "/Notes") if device is not None else None
+        if folder is None:
+            self.toast.show("The player has no Notes folder yet; New page… creates it.", "warn")
+            return
+        open_in_file_manager(folder)
+
     def set_view(self, view: str) -> None:
         self.view = view
         {"library": self.library_view, "health": self.health_view, "settings": self.settings_view,
@@ -1606,6 +2477,8 @@ class ArtworkApp:
             nav.set_active(view == "library" and key == self.status_filter)
         self.nav_health.set_active(view == "health")
         self.nav_player.set_active(view == "player")
+        if view == "player":
+            self.refresh_player()
         self.nav_activity.set_active(view == "activity")
         self.nav_settings.set_active(view == "settings")
         if view == "health":
@@ -2272,14 +3145,159 @@ class ArtworkApp:
         if not message:
             message = (f"Version {result['latest']} is available." if result.get("available") else
                        "No newer stable version found." if result.get("latest") else "Not checked yet.")
+        checked = result.get("checked_at")
+        if isinstance(checked, (int, float)) and not result.get("error"):
+            message += f" Checked {humanize_age(int(checked))}."
         self.update_status.configure(text=f"Installed: {APP_VERSION} · {message}",
                                      fg=C["warn"] if result.get("error") else C["accent"] if result.get("available") else C["muted"])
         self.update_open_btn.configure(text="View release ↗" if result.get("available") else "View releases ↗")
+        self.update_notes_btn.state(["!disabled"] if result.get("notes") else ["disabled"])
+        from .self_update import install_route
+        route = install_route()
+        if result.get("available") and result.get("asset") and route != "source" and not self._update_install_running:
+            self.update_install_btn.configure(text={"macos-app": "Download and install…",
+                                                    "homebrew": "Update with Homebrew…"}.get(route, "Download update…"))
+            self.update_install_btn.pack(anchor="w", pady=(8, 0))
+        elif not self._update_install_running:
+            self.update_install_btn.pack_forget()
         if result.get("available"):
             self.update_notice.pack(after=self.nav_settings, fill="x", padx=12, pady=(2, 0))
             self.toast.show(f"Rockbox Library Manager {result['latest']} is available. See Settings > Application updates.", "ok", ms=8000)
         else:
             self.update_notice.pack_forget()
+
+    def _report_install_status(self) -> None:
+        from .self_update import read_install_status
+        status = read_install_status(local_app_dir() / "updates")
+        if not status:
+            return
+        self.log_app(f"Update result: {status}")
+        if status.startswith("failed"):
+            self.root.after(600, lambda: messagebox.showwarning(APP_NAME, f"The update was not installed: "
+                                                                f"{status.split(':', 1)[-1].strip()}.", parent=self.root))
+        else:
+            self.toast.show(f"Update installed: {APP_NAME} {status.split()[-1]}.", "ok", ms=8000)
+
+    def show_release_notes(self) -> None:
+        result = self._update_result or {}
+        notes = str(result.get("notes") or "").strip()
+        if not notes:
+            return
+        win = tk.Toplevel(self.root)
+        win.title(f"Release notes · {APP_NAME} {result.get('latest') or ''}".strip())
+        win.configure(bg=C["panel"])
+        win.transient(self.root)
+        win.geometry("640x520")
+        published = str(result.get("published_at") or "")[:10]
+        tk.Label(win, text=f"{result.get('name') or APP_NAME}" + (f" · {published}" if published else ""),
+                 bg=C["panel"], fg=C["text"], font=self.F.title, anchor="w").pack(fill="x", padx=16, pady=(14, 6))
+        box = tk.Frame(win, bg=C["panel"])
+        box.pack(fill="both", expand=True, padx=16)
+        # Plain text only: nothing in the notes is rendered, executed or turned into a link.
+        text = tk.Text(box, bg=C["input"], fg=C["text"], font=self.F.small, wrap="word", relief="flat", padx=10, pady=8)
+        scroll = ttk.Scrollbar(box, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", notes)
+        text.configure(state="disabled")
+        ttk.Button(win, text="Close", command=win.destroy).pack(anchor="e", padx=16, pady=12)
+        self._release_notes_window = win
+
+    def start_update_install(self) -> None:
+        from . import self_update
+        result = self._update_result or {}
+        asset, version = result.get("asset"), result.get("latest")
+        if self._update_install_running or not result.get("available") or not asset or not version:
+            return
+        route = self_update.install_route()
+        size = format_bytes(int(asset["size"]))
+        prompts = {
+            "macos-app": f"Download {APP_NAME} {version} ({size}), verify its SHA-256 digest, Developer ID signature "
+                         "and Gatekeeper approval, then offer to replace this copy and restart?",
+            "homebrew": f"Quit and update to {version} with Homebrew? After this window closes, `brew upgrade "
+                        "--cask rockbox-library-manager` runs (Homebrew downloads and verifies the update) and the "
+                        "app reopens. Its output goes to the update log in the application's data folder.",
+            "manual": f"Download {APP_NAME} {version} ({size}) to your Downloads folder and verify its SHA-256 "
+                      "digest? Extract it and replace this application folder yourself; settings are kept.",
+        }
+        if route not in prompts or not messagebox.askyesno(APP_NAME, prompts[route], parent=self.root):
+            return
+        self._update_install_running = True
+        self.update_install_btn.state(["disabled"])
+        self.update_check_btn.state(["disabled"])
+        cancel = threading.Event()
+        last = [-1]
+
+        def progress(received: int, total: int) -> None:
+            percent = received * 100 // max(1, total)
+            if percent != last[0]:
+                last[0] = percent
+                text = f"Downloading {version}: {format_bytes(received)} of {format_bytes(total)}…"
+                self.ui_queue.put(("ui_callback", (lambda: self.update_status.configure(text=text, fg=C["muted"]), ())))
+
+        def work() -> None:
+            try:
+                updates_dir = local_app_dir() / "updates"
+                if route == "homebrew":
+                    if self_update.brew_executable() is None:
+                        raise self_update.UpdateError("Homebrew was not found. Run `brew upgrade --cask "
+                                                      "rockbox-library-manager` in Terminal.")
+                    outcome: Any = ("brew", self_update.running_app_bundle())
+                elif route == "macos-app":
+                    archive = self_update.download(version, asset, updates_dir, progress=progress, cancel=cancel)
+                    current = self_update.running_app_bundle()
+                    staged = self_update.stage_macos(archive, updates_dir / f"stage-{version}", version, current)
+                    archive.unlink()
+                    outcome = ("swap", (current, staged))
+                else:
+                    outcome = ("saved", self_update.download(version, asset, self_update.downloads_folder(),
+                                                             progress=progress, cancel=cancel))
+            except Exception as exc:
+                if not isinstance(exc, self_update.UpdateError):
+                    app_log.exception("Update installation failed", type(exc), exc, exc.__traceback__)
+                outcome = ("error", str(exc) or type(exc).__name__)
+            self.ui_queue.put(("ui_callback", (self._finish_update_install, (version, outcome))))
+
+        threading.Thread(target=work, name="update-install", daemon=True).start()
+
+    def _finish_update_install(self, version: str, outcome: tuple[str, Any]) -> None:
+        from . import self_update
+        self._update_install_running = False
+        self.update_install_btn.state(["!disabled"])
+        self.update_check_btn.state(["!disabled"])
+        kind, value = outcome
+        if kind == "error":
+            self.update_status.configure(text=f"Installed: {APP_VERSION} · Update not installed: {value}", fg=C["warn"])
+            self.log_app(f"Update {version} not installed: {value}")
+            return
+        if kind == "saved":
+            self.update_status.configure(text=f"Verified download saved: {value}", fg=C["accent"])
+            self.log_app(f"Verified update download saved: {value}")
+            open_in_file_manager(Path(value).parent)
+            return
+        ready = "will be installed by Homebrew" if kind == "brew" else "is verified and ready to install"
+        self.update_status.configure(text=f"{APP_NAME} {version} {ready}.", fg=C["accent"])
+        self.log_app(f"Update {version} ready ({kind})")
+        if self._busy_kind or self.operation_lock.locked():
+            messagebox.showinfo(APP_NAME, "The update is ready. Finish the current operation, then choose the "
+                                "update button again to install and restart.", parent=self.root)
+            return
+        if kind == "swap" and not messagebox.askyesno(APP_NAME, f"Install {APP_NAME} {version} and restart now?",
+                                                      parent=self.root):
+            return
+        updates_dir = local_app_dir() / "updates"
+        status = updates_dir / self_update.STATUS_FILE
+        if kind == "swap":
+            current, staged = value
+            script = self_update.swap_script(current, staged, os.getpid(), status, version)
+        else:
+            app = value or Path("/Applications") / self_update.APP_BUNDLE
+            script = self_update.homebrew_script(os.getpid(), self_update.brew_executable() or "brew", app, status,
+                                                 updates_dir / "homebrew-update.log", version)
+        self_update.launch_after_exit(script, updates_dir)
+        app_log.info(f"Restarting to install {version}")
+        self.on_close()
 
     def open_update_release(self) -> None:
         from .updates import RELEASE_PAGE
@@ -2479,12 +3497,16 @@ class ArtworkApp:
             self.d_sub.configure(text=item.artist)
             self.edit_tags_btn.pack(fill="x", pady=(7, 0))
             self.album_details_btn.pack(fill="x", pady=(7, 0), after=self.edit_tags_btn)
+            self.lyrics_btn.grid(row=0, column=0, columnspan=1, sticky="ew", padx=(0, 3))
+            self.liner_notes_btn.grid()
         else:
             n = self.album_counts.get(item.artist, 0)
             suffix = f"{len(item.group_paths)} folders" if len(item.group_paths) > 1 else "library"
             self.d_sub.configure(text=f"{n} album" + ("" if n == 1 else "s") + f" in {suffix}")
             self.edit_tags_btn.pack_forget()
             self.album_details_btn.pack_forget()
+            self.liner_notes_btn.grid_remove()
+            self.lyrics_btn.grid(row=0, column=0, columnspan=2, sticky="ew", padx=0)
         color = {"Existing": C["ok"], "Missing": C["warn"], "Problem": C["bad"]}[item.status]
         self.chip_status.configure(text=item.status_label.upper(), fg=color, bg=blend(C["panel"], color, 0.16))
         self.chip_kind.configure(text=item.kind.upper())
@@ -3129,7 +4151,28 @@ class ArtworkApp:
         sys.stdout = LogTee(sys.stdout, lambda line: self.ui_queue.put(("log", line)))
 
     def log_app(self, text: str) -> None:
+        app_log.info(text)
         self.ui_queue.put(("log", f"» {time.strftime('%H:%M:%S')}  {text}"))
+
+    def report_callback_exception(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        """Tk callback failures: log the traceback privately and tell the user once."""
+        self.report_unexpected_error(app_log.exception("Unexpected error in the interface", exc_type, exc, tb))
+
+    def report_unexpected_error(self, summary: str) -> None:
+        self.log_app(f"Unexpected error: {summary}")
+        if getattr(self, "_unexpected_error_shown", False):
+            self.toast.show("Another unexpected error was written to the application log.", "warn", ms=6000)
+            return
+        self._unexpected_error_shown = True
+        if messagebox.askyesno(APP_NAME, f"An unexpected error occurred:\n{summary}\n\nDetails were written to the "
+                               "private application log on this computer. Nothing was uploaded.\n\nOpen the log folder?",
+                               parent=self.root):
+            self.open_log_folder()
+
+    def open_log_folder(self) -> None:
+        folder = app_log.log_directory(local_app_dir())
+        folder.mkdir(parents=True, exist_ok=True)
+        open_in_file_manager(folder)
 
     def _append_log(self, lines: list[str]) -> None:
         t = self.log_text
@@ -3264,7 +4307,8 @@ class ArtworkApp:
         self.toast.show(text, "ok" if not failed else "warn", ms=5000)
 
     def on_close(self) -> None:
-        if self._busy_kind in ("rockbox_database", "media", "podbox_tools", "eq_refit", "listening_activity"):
+        if self._busy_kind in ("rockbox_database", "media", "podbox_tools", "eq_refit", "listening_activity",
+                               "player_content"):
             messagebox.showinfo(APP_NAME, "Wait for the database, media, preparation or listening operation to finish before quitting. Cancellable operations can be stopped in their dialog.")
             return
         if self.operation_lock.locked():
@@ -3344,9 +4388,36 @@ def main() -> int:
         except Exception:
             pass
         return 2
+    try:
+        log_path: Optional[Path] = app_log.setup(local_app_dir())
+    except OSError:
+        log_path = None  # Diagnostics are optional; the application still starts.
+    app_log.info(f"Starting {APP_NAME} {APP_VERSION} on {platform.platform()} with Python {platform.python_version()}")
+    holder: dict[str, ArtworkApp] = {}
+
+    def notify(summary: str) -> None:
+        # Called from any thread; only the Tk thread may show dialogs.
+        app = holder.get("app")
+        if app is not None:
+            app.ui_queue.put(("ui_callback", (app.report_unexpected_error, (summary,))))
+
+    app_log.install_hooks(notify)
     root = create_root()
-    ArtworkApp(root)
+    try:
+        app = ArtworkApp(root)
+    except Exception as exc:
+        summary = app_log.exception("Startup failed", type(exc), exc, exc.__traceback__)
+        where = f"\n\nDetails were written to:\n{log_path}" if log_path else ""
+        messagebox.showerror(APP_NAME, f"{APP_NAME} could not start.\n\n{summary}{where}")
+        root.destroy()
+        return 1
+    holder["app"] = app
+    root.report_callback_exception = app.report_callback_exception
+    if not app.config.get("first_run_done") and not app.music_root_var.get().strip():
+        root.after(500, app.show_welcome)
     root.mainloop()
+    app_log.info("Closed")
+    app_log.shutdown()
     return 0
 
 

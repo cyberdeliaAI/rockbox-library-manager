@@ -52,15 +52,51 @@ Screenshots from version 1.1.0-beta.1 on Windows.
 - Check for newer stable versions through **Settings → Application updates**.
   Automatic startup checks are optional and off by default; **Check now** works
   independently. **Update available ↗** in the sidebar opens the release page.
-- Open **Player tools** in the sidebar for PodBox preparation, Rockbox database
+  **Release notes…** shows what changed. Signed Mac apps install a verified
+  update and restart, Homebrew copies use `brew upgrade`, and Windows/Linux get
+  a SHA-256-verified download; installing is always a separate, confirmed step.
+- Open **Player** in the sidebar to see the connected player (firmware, storage,
+  database files, last backup) and open PodBox preparation, Rockbox database
   updates, media preparation, EQ presets, listening history and audio integrity.
   Choose **PodBox preparation… → Inspect player** to see the firmware target,
   library layout, presence of database and artwork-cache files, and sound-index record count.
-- Use **Settings → Rockbox preparation tools…** to build/update or rebuild an
+- Use **Player → Add to player…** (or drop files on the Player page) to add
+  albums, PodBox games (`.pbg`) and e-books after a review: FAT-safe names,
+  no overwrites, free-space check and verified copies. **Games** shows every
+  cart with its logo, backs up saves and fetches verified games from
+  cyberdeliaAI/podbox-games; **E-books** flags DRM-locked books. See
+  [player content](docs/player-content.md).
+- Use **Player → Sync…** to keep selected artists, albums and playlists from a
+  library on this computer on the player: review additions, updates and
+  (optional) removals first; files the app did not copy are never touched.
+  **Add to player** also takes `.m3u`/`.m3u8` playlists, and the **Playlists**
+  tab checks `/Playlists` for missing tracks.
+- Use **Player → People pictures…** to find featured artists, shared album
+  artists and authors without a picture and fetch them into `/Artwork/People`.
+- Open **Lyrics…** on an album, an artist or the whole player to see which
+  tracks have timed lyrics PodBox shows (checked the way the player looks for
+  them), turn timed lyrics kept in tags into `.lrc` files, and look up missing
+  ones on LRCLIB for review. New files never replace existing ones.
+- Write liner notes and biographies for PodBox's notes pages: **Liner notes…**
+  edits an album's `notes.md` (it goes to the player with the album), and the
+  **Notes** tab on the Player page lists, writes, edits and removes pages in
+  `/Notes`, with a section per track from the tags and checks for PodBox's limits.
+  **From Wikipedia…** fills pages for albums and artists without one from the
+  opening of their Wikipedia article (found through MusicBrainz), with the
+  licence's source line, after a review. LRCLIB word timing is kept in `.lrc`
+  files. See [lyrics and liner notes](docs/lyrics-and-notes.md).
+- Use **Player → Known artists…** to keep names such as *Earth, Wind & Fire*
+  whole in PodBox's guest credits (`known_artists.txt`), with suggestions from
+  the player's tags.
+- **Sync** merges playlists edited on both the player and this computer (after a
+  backup of the player's version) and can convert hi-res FLAC to 16-bit / 44.1 kHz
+  on the way. **Listening history → On the player** reads and exports the play
+  counts and ratings the player keeps.
+- Use **Player → PodBox preparation…** to build/update or rebuild an
   initialized PodBox database, prepare its native artwork cache or run soundscan.
   Preview locally, review the actual output, then install with a verified complete
   library backup. The existing Rockbox database tag updater remains separate.
-- Use **Settings → EQ Refit…** to compare response curves and export a new preset
+- Use **Player → EQ Refit…** to compare response curves and export a new preset
   with fewer active bands. Originals and precut remain unchanged.
 - Filter **Album details… → Guest credits** for read-only suggestions inferred
   from title/artist text. Unknown band names can be split incorrectly; review them.
@@ -70,11 +106,37 @@ codecs, FAT timestamps, source builds, backups and recovery. These new player
 writers target initialized PodBox layout 5 on iPod Video/Classic; general
 Rockbox artwork, health and tagging workflows retain their existing support.
 
+## Working with PodBox's fetch_pb
+
+PodBox has its own command-line tool, [`fetch_pb`](https://github.com/anthonyfletcher/podbox/blob/master/tools/fetch/README.md)
+([announcement](https://github.com/anthonyfletcher/podbox/discussions/79),
+[download](https://github.com/anthonyfletcher/podbox/releases/tag/Tools)), with three
+commands: `art` (pictures of artists and authors, covers for albums, audiobooks,
+podcasts and e-books), `lyrics` (timed lyrics from LRCLIB) and `notes` (liner notes
+and biographies from Wikipedia and MusicBrainz). You can use it next to this
+application on the same player:
+
+- **Neither overwrites the other.** `fetch_pb` rewrites or removes (`--undo`) only
+  files in its own manifest that nobody changed. This application never replaces
+  a lyrics file, a notes page or a person's picture. Files this application wrote
+  count as yours for `fetch_pb`, so it leaves them alone.
+- **You can see what `fetch_pb` wrote.** The **Lyrics** window, **People pictures**
+  and the **Notes** tab mark its files `fetch_pb`, or `fetch_pb (edited)` once
+  they have been changed (`fetch_pb` then treats them as yours). The application
+  reads `fetch_pb`'s manifest (`/.rockbox/fetch/fetch-manifest.json` on a player,
+  `fetch-manifest.json` at the top of a music folder) and never writes it.
+- **They look for lyrics and pages the same way**: the same file names, folders
+  and name matching as the player, and the same Wikipedia source line.
+- **Which to use.** `fetch_pb` runs over a whole library without asking: its notes
+  add personnel credits, background sections and pages for producers and band
+  members. This application shows every change for review first, works on the
+  albums you choose, and copies lyrics and `notes.md` with **Add to player** and
+  **Sync**.
+
 ## Install and run
 
-The **1.6.0 beta** additionally offers **Settings → Listening history and
-statistics…** (reviewed log import, local statistics, CSV/JSON export and optional
-manual Last.fm/ListenBrainz scrobbling) and **Settings → Check audio integrity…**
+The **1.6.0 beta** additionally offers **Player → Listening history…** (reviewed log import, local statistics, CSV/JSON export and optional
+manual Last.fm/ListenBrainz scrobbling) and **Player → Audio integrity…**
 (read-only full audio decoding with external FFmpeg). Opening these tools never
 submits listening data. See [listening history and integrity](docs/listening-and-integrity.md)
 for timezone review, account setup, uncertain submissions and scan limitations.
@@ -233,7 +295,7 @@ an album. The filters group the results:
   and missing or unreadable tags.
 - **Database**: several values in one tag (for example two `GENRE` fields) and
   years such as `c. 1982`. Rockbox keeps one value per tag, and
-  **Settings → Rockbox database…** stops at these files until they are fixed.
+  **Player → Rockbox database…** stops at these files until they are fixed.
 - **Genres**: combined text such as `Pop;Rock`, which Rockbox lists as a genre of
   its own, and spellings it lists separately (`Hip Hop` next to `Hip-Hop`; case
   differences are already merged by Rockbox).
@@ -353,7 +415,7 @@ and 3.13; FFmpeg is installed on Windows and Linux for the conversion tests.
 **Version 1.0.0** is the first public release.
 
 **Version 1.1.0** includes a fix for PodBox's `/<HDD0>/Music/...` database
-paths, including on Windows. It provides **Settings → Rockbox database…** for previewing tag
+paths, including on Windows. It provides **Player → Rockbox database…** for previewing tag
 updates to an existing iPod index, making verified local backups and restoring
 them. This is experimental until tested on the player; see the
 [database update and recovery guide](docs/rockbox-database.md).

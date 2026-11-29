@@ -145,6 +145,18 @@ To retry an existing release, run `Native downloads` manually on main and enter
 its tag. This replaces generated assets with the same filenames after successful
 validation. Leave the tag blank to build workflow artifacts without publishing.
 
+After uploading, `scripts/publish_release.py` compares every attached download
+with the locally verified file by name, size and the SHA-256 digest GitHub
+reports; a missing, incomplete or different download fails the job.
+
+**Draft-first releases (recommended).** Push the `vVERSION` tag, create a
+*draft* release for it (mark it as a pre-release for betas), then run `Native
+downloads` manually from that tag with the tag entered and **publish_draft**
+checked (and **sign_macos** for official Mac downloads). The draft is published
+only after all downloads are attached and verified, so the in-app update check
+and Homebrew never see a release without its downloads. Publishing a release
+directly still works as before; its downloads are attached afterwards.
+
 ## Automatic Homebrew publishing
 
 `.github/workflows/homebrew.yml` runs after successful `Native downloads` release

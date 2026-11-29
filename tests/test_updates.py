@@ -44,7 +44,9 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(result["available"])
         self.assertEqual(result["url"], updates.RELEASE_PAGE + "0.11.0")
         self.assertNotIn("secret", json.dumps(result))
-        self.assertNotIn("private data", json.dumps(result))
+        self.assertNotIn("evil.example", json.dumps(result))
+        # Public release notes are kept as bounded plain text for the in-app notes view.
+        self.assertEqual(result["notes"], "private data")
         self.assertFalse(self.session.trust_env)
         args, kwargs = self.session.get.call_args
         self.assertEqual(args, (updates.RELEASE_API,))
@@ -138,3 +140,52 @@ class UpdateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseInfoTests(unittest.TestCase):
+    def release(self, **extra):
+        digest = "sha256:" + "a" * 64
+        return {"tag_name": "v2.0.0", "name": "R", "body": "x" * (updates.MAX_NOTES + 50),
+                "published_at": "2026-11-28T10:00:00Z",
+                "assets": [{"name": "rockbox-library-manager-v2.0.0-macos-arm64.zip", "size": 10, "digest": digest,
+                            "state": "uploaded", "browser_download_url": "https://evil.example/x.zip"},
+                           {"name": "rockbox-library-manager-v2.0.0-windows-x64.zip", "size": 10, "digest": "md5:1"}],
+                **extra}
+
+    def test_notes_are_bounded_and_only_this_platforms_verified_download_is_kept(self):
+        info = updates.release_info(self.release(), "macos-arm64")
+        self.assertEqual(len(info["notes"]), updates.MAX_NOTES)
+        self.assertEqual(info["published_at"], "2026-11-28T10:00:00Z")
+        self.assertEqual(info["asset"], {"name": "rockbox-library-manager-v2.0.0-macos-arm64.zip", "size": 10,
+                                         "sha256": "a" * 64})
+        self.assertNotIn("evil", json.dumps(info))
+        self.assertIsNone(updates.release_info(self.release(), "windows-x64")["asset"], "no sha256 digest")
+        self.assertIsNone(updates.release_info(self.release(), "linux-x64")["asset"])
+        self.assertEqual(updates.release_info(self.release(published_at="<script>"), None)["published_at"], "")
+        self.assertEqual(updates.download_url("2.0.0", "rockbox-library-manager-v2.0.0-linux-x64.tar.gz"),
+                         updates.RELEASE_DOWNLOAD + "2.0.0/rockbox-library-manager-v2.0.0-linux-x64.tar.gz")
+        for name in ("../x.zip", "rockbox-library-manager-v2.0.0-macos-arm64.zip?x=1", "other.zip"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                updates.download_url("2.0.0", name)
+
+    def test_packaged_copies_wait_for_their_download_and_the_cache_keeps_it(self):
+        store = {}
+        with patch.object(updates, "__version__", "1.0.0"), patch.object(updates, "platform_target",
+                                                                         return_value="macos-arm64"), \
+                patch.object(updates.sys, "frozen", True, create=True), \
+                patch.object(updates.requests, "Session") as factory:
+            response = factory.return_value.__enter__.return_value.get.return_value.__enter__.return_value
+            response.status_code = 200
+            release = self.release()
+            release["assets"] = []
+            response.iter_content.return_value = [json.dumps(release).encode()]
+            checker = updates.UpdateChecker(lambda name: deepcopy(store.get(name)),
+                                            lambda name, data: store.__setitem__(name, deepcopy(data)))
+            self.assertFalse(checker.check(manual=True)["available"], "assets not attached yet")
+            response.iter_content.return_value = [json.dumps(self.release()).encode()]
+            result = checker.check(manual=True)
+            self.assertTrue(result["available"])
+            self.assertEqual(result["asset"]["sha256"], "a" * 64)
+            again = updates.UpdateChecker(lambda name: deepcopy(store.get(name)), lambda *_: None).check(enabled=False)
+            self.assertEqual((again["asset"], again["notes"][:3]), (result["asset"], "xxx"))
+

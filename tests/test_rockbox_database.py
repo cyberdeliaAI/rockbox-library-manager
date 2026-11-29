@@ -254,6 +254,29 @@ class DatabaseTests(unittest.TestCase):
             rb.preview_update(self.music)
         self.assertEqual(rb.snapshot(self.device), before)
 
+    def test_podbox_series_numbers_in_flag_word_are_preserved(self):
+        before = rb.snapshot(self.device)
+        data = bytearray(before[rb.MASTER])
+        # Series 3 on the first track; series 65535 makes the signed flag word negative.
+        for index, series in ((0, 3), (1, 0xFFFF)):
+            offset = 24 + index * 96 + 23 * 4
+            flag = struct.unpack_from("<i", data, offset)[0] | (series << 16)
+            struct.pack_into("<I", data, offset, flag & 0xFFFFFFFF)
+        (self.device / ".rockbox" / rb.MASTER).write_bytes(bytes(data))
+        before = rb.snapshot(self.device)
+        self.assertEqual(len(rb.TagDatabase.parse(before).rows), 3)
+        self.edit()
+        backup = rb.apply_update(rb.preview_update(self.music), self.backups)
+        self.assertEqual(rb.read_backup(backup)[1], before)
+        old_rows = list(struct.iter_unpack("<24I", before[rb.MASTER][24:]))
+        new_rows = list(struct.iter_unpack("<24I", rb.snapshot(self.device)[rb.MASTER][24:]))
+        self.assertEqual([row[23] for row in new_rows], [row[23] for row in old_rows])
+        self.assertEqual([row[23] >> 16 for row in new_rows[:2]], [3, 0xFFFF])
+        # Undefined Rockbox flag bits below the series number remain unsupported.
+        struct.pack_into("<I", data, 24 + 23 * 4, (3 << 16) | 0x20)
+        with self.assertRaises(rb.DatabaseError):
+            rb.TagDatabase.parse({**before, rb.MASTER: bytes(data)})
+
     def test_unsupported_pending_dirty_and_bad_offsets_are_rejected(self):
         before = rb.snapshot(self.device)
         variants = []

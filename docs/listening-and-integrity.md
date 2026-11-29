@@ -6,9 +6,21 @@ database workflows retain their existing behavior.
 
 ## Local history
 
-Open **Settings → Listening history and statistics…**. Opening loads local data
+Open **Player → Listening history…**. Opening loads local data
 only. Choose a `.scrobbler.log` exported by your player's scrobbler plugin. The
 app does not derive events from aggregate play counts or modify playback data.
+
+PodBox writes `.rockbox/library/user/playback.log` by default (rotated to
+`playback_NNNN.log`), one `timestamp:elapsed:length:path` line per play; it writes
+`/.scrobbler.log` only with **Logging: On + Last.fm**. Open a playback log
+directly from the player's `.rockbox/library/user` folder. Its timestamps are the
+player's local time, so a UTC offset is always required. Artist, album, title and
+track number are read from each logged track on the player exactly as PodBox
+fills `.scrobbler.log` (artist, else album artist, else `<UNTAGGED>`; title, else
+the file name), and L/S uses PodBox's 50% rule, so the same play imported from
+both logs is one event. Plays of missing or unreadable tracks are counted and
+skipped, never guessed from file names. Tag edits made after a play change what
+is read; import logs before retagging.
 
 1. **Preview log** shows UTC start times, artist, album, title, L (listened) / S
    (skipped), full duration, and invalid/repeated line counts. The first 200
@@ -34,6 +46,13 @@ app does not derive events from aggregate play counts or modify playback data.
 6. **Export…** writes all local history to a new JSON/CSV file. Existing files
    are refused. JSON preserves exact text; formula-like CSV fields receive an
    apostrophe for spreadsheet safety. Times are UTC epochs.
+
+**On the player** reads the play counts, ratings (shown in stars) and total play
+time that the player's database keeps for each track: PodBox's
+`/.rockbox/library/database`, else Rockbox's `/.rockbox`. It reads the files only,
+with the same checks as the database updater, and keeps the counts apart from the
+history above. **Export…** writes them to a new CSV or JSON file. The database's
+"last played" value is an ordering number, not a time.
 
 Data is stored separately from the folder index in local `listening.sqlite3`,
 with owner-only POSIX permissions. Limits: 64 MiB per log, 16 KiB per line and
@@ -96,7 +115,7 @@ References: [portable-player log](https://github.com/anthonyfletcher/podbox/blob
 
 ## Audio integrity: separate full decoding
 
-Open **Settings → Check audio integrity…**, choose a music folder and select
+Open **Player → Audio integrity…**, choose a music folder and select
 **Start full decode**. External FFmpeg is required; the executable selected in
 Settings is used, falling back to PATH. Normal scans and artwork still work
 without FFmpeg. This operation never starts as part of a normal scan or Health.

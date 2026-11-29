@@ -30,7 +30,7 @@ in this companion project by [cyberdeliaAI](https://github.com/cyberdeliaAI).
 Full credit for the original artwork tool remains with Anthony Fletcher.
 
 The PodBox preparation engines and host codecs are built from the player sources
-at `f0850c4647e7c1cfde11ffc89ab40b55f8aa5635`, including `database_pb`,
+at `a438f3a4f2a1c3894fee99959ba5506760d1a514`, including `database_pb`,
 `artcache_pb` and `soundscan`. Their original source/license notices are retained
 in the corresponding-source archive shipped in `licenses/PodBox/source.tar.gz`.
 This project's host adapters enforce the local preview overlay and explicit FAT
@@ -40,6 +40,24 @@ timestamps; these adaptations are marked in the supplied source and build recipe
 `guest_credits.py` ports his PodBox `db_featured_parse.c`; the 56 fixed parser
 cases are adapted from its `tools/dbfeat` harness. These originate from the same
 pinned PodBox revision and are distributed under GPL v2 with this application.
+
+`people_art.py` adapts the person-name reduction of PodBox's
+`apps-ipod/metadata/art_name.c`. `lyrics.py` follows the lyrics search of
+`apps-ipod/viewers/lyric_viewer/lyrics.c` (adapted there from Rockbox's
+`apps/plugins/lrcplayer.c`, © 2008-2009 Teruaki Kawashima) and the LRCLIB matching of
+`tools/fetch/lyric_fetch.py`; `notes.py` follows the page naming and matching of
+`apps-ipod/viewers/notes_viewer/notes_files.c` and `docs/podbox/notes-guide.md`.
+Lyrics lookups use the public [LRCLIB](https://lrclib.net) API only on request.
+`wiki_notes.py` writes the Wikipedia source line of `tools/fetch/notes_fetch.py`;
+its text comes, on request, from [Wikipedia](https://www.wikipedia.org) (CC BY-SA
+4.0) through [MusicBrainz](https://musicbrainz.org) and
+[Wikidata](https://www.wikidata.org) links. `pbg.py` and `ebooks.py` are independent Python
+readers written from PodBox's Arcade loader (`apps-ipod/games/arcade`, SDK
+`arcade/sdk`) and e-book readers (`apps-ipod/viewers/text_viewer`,
+`apps-ipod/files/book_index.c`) at the pinned revision, so the application
+predicts what the player accepts. The game catalogue reads releases of
+[cyberdeliaAI/podbox-games](https://github.com/cyberdeliaAI/podbox-games) (MIT);
+games are downloaded only when you choose them and are not bundled.
 
 ## Tagcast
 

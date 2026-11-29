@@ -1,6 +1,6 @@
 # Rockbox database updates and local backups
 
-This feature is available from **Settings → Rockbox database…**.
+This feature is available from **Player → Rockbox database…** (also in the **Player** menu).
 It updates existing indexed tracks from their music-file tags after a preview
 and confirmation. A verified local backup is mandatory before any database
 update, and also before restoring an earlier backup.
@@ -14,7 +14,7 @@ establish compatibility. The tool checks the database format and structure.
 1. Connect the iPod by USB and select its music folder in the app.
 2. Edit the music tags as needed. A **Merge in library** decision only affects
    the app; use the tag editor to change the names Rockbox reads.
-3. Open **Settings → Rockbox database… → Preview tag update**.
+3. Open **Player → Rockbox database… → Preview tag update**.
 4. Review the changes, then select **Back up and apply** and confirm.
 5. Keep the iPod connected until completion. Safely eject it and reboot Rockbox
    so its in-memory index is reloaded.

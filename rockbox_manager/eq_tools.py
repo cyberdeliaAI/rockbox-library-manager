@@ -32,10 +32,41 @@ class EqPlan:
     tolerance: float
 
 
+# PodBox (since October 2026) writes "eq filter N: cutoff, q, gain, TYPE" with an
+# explicit filter type per band and still reads the older slot-typed names.
+TYPED_KEYS = tuple(f"eq filter {i}" for i in range(fit.NUM_BANDS))
+TYPE_NAMES = {"LOW_SHELF": fit.LOW_SHELF, "PEAK": fit.PEAKING, "HIGH_SHELF": fit.HIGH_SHELF}
+_KIND_NAMES = {kind: name for name, kind in TYPE_NAMES.items()}
+_VALUE = re.compile(r"(\d+)\s*,\s*(\d+)\s*,\s*(-?\d+)(?:\s*,\s*([A-Za-z_]+))?")
+
+
 def _read(path):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
         raise ValueError("Choose a regular EQ preset smaller than 1 MiB.")
     return path.read_bytes()
+
+
+def _band_setting(key, value):
+    """Return (slot, Band) for a supported band line, or None for other settings."""
+    typed = key in TYPED_KEYS
+    if not typed and key not in fit.BAND_KEYS:
+        if key.startswith(("eq peak filter", "eq low shelf", "eq high shelf", "eq filter")):
+            raise ValueError(f"Unsupported EQ filter: {key}")
+        return None
+    match = _VALUE.fullmatch(value)
+    if not match or bool(match[4]) != typed:
+        raise ValueError(f"Malformed EQ setting: {key}")
+    cutoff, q, gain = (int(match[i]) for i in (1, 2, 3))
+    if not 20 <= cutoff <= 22040 or not 1 <= q <= 64 or not -240 <= gain <= 240:
+        raise ValueError(f"EQ setting outside player limits: {key}")
+    slot = (TYPED_KEYS if typed else fit.BAND_KEYS).index(key)
+    if typed:
+        kind = TYPE_NAMES.get(match[4].upper())
+        if kind is None:
+            raise ValueError(f"Unsupported EQ filter type: {key}")
+    else:
+        kind = fit.BAND_KINDS[slot]
+    return slot, fit.Band(kind, cutoff, q, gain)
 
 
 def preview_refit(path: Path, *, max_bands=5, tolerance=1.0, rate=44100, restarts=12) -> EqPlan:
@@ -47,25 +78,22 @@ def preview_refit(path: Path, *, max_bands=5, tolerance=1.0, rate=44100, restart
     raw = _read(path)
     text = raw.decode("utf-8-sig")
     bands = [fit.Band(fit.BAND_KINDS[i], fit.DEFAULT_CUTOFFS[i], fit.DEFAULT_Q[i], 0) for i in range(10)]
-    seen = set()
+    seen, typed = set(), False
     for line in text.splitlines():
         if ":" not in line or line.lstrip().startswith("#"):
             continue
         key, value = (v.strip() for v in line.split(":", 1))
-        if key not in fit.BAND_KEYS:
-            if key.startswith(("eq peak filter", "eq low shelf", "eq high shelf")):
-                raise ValueError(f"Unsupported EQ filter: {key}")
+        setting = _band_setting(key, value)
+        if setting is None:
             continue
-        if key in seen:
+        slot, band = setting
+        if slot in seen:
+            # The player applies lines in order, so a slot set twice (also through
+            # an old and a new name) is ambiguous for a reviewed refit.
             raise ValueError(f"Duplicate EQ setting: {key}")
-        seen.add(key)
-        if not re.fullmatch(r"\d+\s*,\s*\d+\s*,\s*-?\d+", value):
-            raise ValueError(f"Malformed EQ setting: {key}")
-        cutoff, q, gain = map(int, value.split(","))
-        if not 20 <= cutoff <= 22040 or not 1 <= q <= 64 or not -240 <= gain <= 240:
-            raise ValueError(f"EQ setting outside player limits: {key}")
-        i = fit.BAND_KEYS.index(key)
-        bands[i] = fit.Band(fit.BAND_KINDS[i], cutoff, q, gain)
+        seen.add(slot)
+        typed = typed or key in TYPED_KEYS
+        bands[slot] = band
     if not seen:
         raise ValueError("This file contains no supported EQ filter settings.")
     before = sum(b.active for b in bands)
@@ -82,14 +110,26 @@ def preview_refit(path: Path, *, max_bands=5, tolerance=1.0, rate=44100, restart
             break
     raw_error, weighted, rms = fit.errors(bands, chosen, frequencies, weights, rate)
     response = fit.cascade_response_db(chosen, frequencies, rate)
-    replacements = {key: f"{key}: {b.cutoff}, {b.q10}, {b.gain10}"
-                    for key, b in zip(fit.BAND_KEYS, chosen)}
+    if typed:
+        # Write the format the source uses; the type travels with each band.
+        replacements = {key: f"{key}: {b.cutoff}, {b.q10}, {b.gain10}, {_KIND_NAMES[b.kind]}"
+                        for key, b in zip(TYPED_KEYS, chosen)}
+        superseded = set(fit.BAND_KEYS)
+    else:
+        replacements = {key: f"{key}: {b.cutoff}, {b.q10}, {b.gain10}"
+                        for key, b in zip(fit.BAND_KEYS, chosen)}
+        superseded = set()
     # Keep comments, unrelated settings, enable/precut, BOM and line endings.
     newline = "\r\n" if b"\r\n" in raw else "\n"
     lines = []
     for line in text.splitlines():
         key = line.split(":", 1)[0].strip() if ":" in line else ""
-        lines.append(replacements.pop(key, line) if not line.lstrip().startswith("#") else line)
+        if line.lstrip().startswith("#"):
+            lines.append(line)
+        elif key in superseded:
+            continue  # An old-name band line after the typed one would override the refit.
+        else:
+            lines.append(replacements.pop(key, line))
     lines.extend(replacements.values())  # Explicit zero bands prevent inherited settings.
     output = (newline.join(lines) + (newline if raw.endswith(b"\n") else "")).encode("utf-8")
     if raw.startswith(b"\xef\xbb\xbf"):

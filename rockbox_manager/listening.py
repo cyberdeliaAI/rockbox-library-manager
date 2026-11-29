@@ -17,6 +17,12 @@ from pathlib import Path
 MAX_LOG_BYTES = 64 * 1024**2
 MAX_EVENTS = 250_000
 PAGE_SIZE = 200
+# PodBox's default log: .rockbox/library/user/playback.log, rotated to
+# playback_NNNN.log, one "timestamp:elapsed_ms:length_ms:path" line per play.
+PLAYBACK_LOG_NAME = re.compile(r"playback(?:_\d{4})?\.log", re.I)
+PLAYBACK_LINE = re.compile(r"(\d{1,12}):(\d{1,12}):(\d{1,12}):(/.*)")
+SCROBBLER_LISTENED_PCT = 50  # apps-ipod/audio/playback.c
+UNTAGGED = "<UNTAGGED>"
 
 
 @dataclass(frozen=True)
@@ -60,6 +66,94 @@ class LogPreview:
     invalid: int
     duplicates: int
     fixed_offset: bool
+    unresolved: int = 0  # PodBox playback.log tracks whose tags could not be read
+
+
+def _is_playback_log(path, data):
+    if PLAYBACK_LOG_NAME.fullmatch(path.name):
+        return True
+    for raw in data.splitlines():
+        if raw.strip():
+            return bool(PLAYBACK_LINE.fullmatch(raw.decode("utf-8", "replace").lstrip("﻿")))
+    return False
+
+
+def _player_root(path):
+    """The device root for a log read from .rockbox/library/user on the player."""
+    parents = path.parents
+    if len(parents) > 3 and (parents[0].name, parents[1].name, parents[2].name) == ("user", "library", ".rockbox"):
+        return parents[3].resolve(strict=True)
+    raise ValueError("Open playback.log from the player's .rockbox/library/user folder, so the logged tracks "
+                     "can be read for artist, album and title.")
+
+
+def _track_fields(path):
+    """Artist, album, title and number as PodBox writes them to .scrobbler.log."""
+    from mutagen import File as MutagenFile
+
+    from .tags import values_from_audio
+    audio = MutagenFile(str(path), easy=True)
+    if audio is None:
+        raise ValueError("unsupported metadata")
+    values = values_from_audio(audio, ("artist", "albumartist", "album", "title", "tracknumber"))
+    first = {key: items[0] if items else "" for key, items in values.items()}
+    match = re.match(r"\s*(\d+)", first["tracknumber"])
+    return (first["artist"] or first["albumartist"] or UNTAGGED, first["album"],
+            first["title"] or path.name, int(match[1]) if match else 0)
+
+
+def _preview_playback(path, data, fingerprint, offset_minutes, cancel):
+    """Read PodBox's generic playback log. Its timestamps are the player's local time."""
+    from .rockbox_database import DatabaseError, _device_path
+    if offset_minutes is None:
+        raise ValueError("PodBox playback.log records the player's local time. Enter the historical UTC offset "
+                         "in minutes, then preview again.")
+    device = _player_root(path)
+    events, seen, invalid, duplicates, unresolved, fields = [], set(), 0, 0, 0, {}
+    for raw in data.splitlines():
+        if cancel.is_set():
+            raise ValueError("Log preview cancelled; nothing was imported.")
+        if not raw.strip():
+            continue
+        try:
+            match = PLAYBACK_LINE.fullmatch(raw.decode("utf-8-sig")) if len(raw) <= 16384 else None
+        except UnicodeDecodeError:
+            match = None
+        if not match or "\0" in match[4]:
+            invalid += 1
+            continue
+        logged, elapsed, length = (int(match[i]) for i in (1, 2, 3))
+        duration, timestamp = length // 1000, logged - offset_minutes * 60
+        if not 0 <= duration <= 7 * 86400 or not 0 < timestamp <= 4102444800:
+            invalid += 1
+            continue
+        if match[4] not in fields:
+            try:
+                track = _device_path(device, match[4])
+                fields[match[4]] = _track_fields(track) if track.is_file() else None
+            except DatabaseError:
+                fields[match[4]] = False
+            except Exception:  # Unreadable or unsupported tags; never guess the identity.
+                fields[match[4]] = None
+        known = fields[match[4]]
+        if known is False:
+            invalid += 1
+            continue
+        if known is None:
+            unresolved += 1
+            continue
+        artist, album, title, number = known
+        rating = "L" if elapsed >= length // 100 * SCROBBLER_LISTENED_PCT else "S"
+        item = Listen(artist, album, title, number, duration, rating, timestamp)
+        if item.id in seen:
+            duplicates += 1
+            continue
+        seen.add(item.id)
+        events.append(item)
+        if len(events) > MAX_EVENTS:
+            raise ValueError("A log may contain at most 250,000 unique events.")
+    return LogPreview(path, fingerprint, tuple(sorted(events, key=lambda t: t.timestamp)), invalid, duplicates,
+                      True, unresolved)
 
 
 def preview_log(path, offset_minutes=None, cancel=None):
@@ -71,6 +165,8 @@ def preview_log(path, offset_minutes=None, cancel=None):
     if path.name.casefold() == ".scrobbler-timeless.log":
         raise ValueError("Timeless logs do not contain real UTC listening dates.")
     data, fingerprint = snapshot(path)
+    if _is_playback_log(path, data):
+        return _preview_playback(path, data, fingerprint, offset_minutes, cancel)
     events, seen, invalid, duplicates = [], set(), 0, 0
     offset, fixed = offset_minutes, False
     for raw in data.splitlines():
@@ -227,3 +323,67 @@ class ListeningStore:
                 fp.write("\n]\n")
             fp.flush()
             os.fsync(fp.fileno())
+
+
+# ----------------------------------------------------------------------------------------------
+# Play counts kept by the player's database (read-only)
+# ----------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PlayerCount:
+    path: str
+    artist: str
+    album: str
+    title: str
+    plays: int
+    rating: int          # 0-10, two per star
+    playtime_ms: int     # total time played
+    lastplayed: int      # the database's play serial: larger is more recent, not a time
+
+
+def read_player_counts(device) -> list[PlayerCount]:
+    """Play counts, ratings and play time from the player's database (PodBox's library/database, else
+    Rockbox's .rockbox), most played first. Reads the files only; nothing on the player changes."""
+    from . import rockbox_database as database
+    device = Path(device)
+    for folder in (device / ".rockbox" / "library" / "database", device / ".rockbox"):
+        if folder.is_dir() and not folder.is_symlink() and (folder / database.MASTER).is_file():
+            break
+    else:
+        raise ValueError("No database was found on the player. Let it build its database first.")
+    names = [p for p in folder.iterdir() if database.DB_NAME.fullmatch(p.name)]
+    if sum(p.stat().st_size for p in names) > database.MAX_TOTAL_BYTES:
+        raise ValueError("The database is larger than 512 MiB.")
+    try:
+        db = database.TagDatabase.parse({p.name: database._read_regular(p) for p in names})
+    except database.DatabaseError as exc:
+        raise ValueError(f"The player's database can't be read: {exc}") from None
+
+    def text(row, tag):
+        value = db.text(row, tag)
+        return "" if value == "<Untagged>" else value
+
+    counts = [PlayerCount(text(row, 4), text(row, 0), text(row, 1), text(row, 3), max(0, row[15]),
+                          max(0, min(10, row[16])), max(0, row[17]), max(0, row[18]))
+              for row in db.rows if not row[23] & 1 and (row[15] > 0 or row[16] > 0)]
+    return sorted(counts, key=lambda c: (-c.plays, -c.lastplayed, c.path.casefold()))
+
+
+def export_player_counts(counts: list[PlayerCount], path) -> None:
+    """A new CSV or JSON file of the player's counts; never overwrites a file."""
+    path = Path(path)
+    if path.suffix.lower() not in (".json", ".csv"):
+        raise ValueError("Choose a new .json or .csv file.")
+    fields = list(PlayerCount.__dataclass_fields__)
+    with path.open("x", encoding="utf-8", newline="") as fp:
+        if path.suffix.lower() == ".csv":
+            writer = csv.writer(fp)
+            writer.writerow(fields)
+            for count in counts:
+                # Spreadsheet programs can execute formula-like text on open.
+                writer.writerow([("'" + v if isinstance(v, str) and v.startswith(("=", "+", "-", "@", "\t", "\r"))
+                                  else v) for v in asdict(count).values()])
+        else:
+            json.dump([asdict(c) for c in counts], fp, ensure_ascii=False, indent=1)
+            fp.write("\n")
+        fp.flush()
+        os.fsync(fp.fileno())
