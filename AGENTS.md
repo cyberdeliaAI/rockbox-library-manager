@@ -85,8 +85,9 @@ and updates to an existing Rockbox database.
   `self_update.py`: verified update downloads and install routes (signed Mac app,
   Homebrew, manual portable download); installing is always explicit.
 - `tests/`: unit and real Tk dialog tests, with a FLAC fixture.
-- `README.md`, `docs/media-preparation.md`, and `docs/rockbox-database.md`:
-  documented workflows, limitations, and recovery behavior.
+- `README.md`: a short overview (what it does, download, getting started, guides).
+  Workflows, limitations and recovery behavior are documented in `docs/`
+  (for example `docs/media-preparation.md` and `docs/rockbox-database.md`).
 
 Keep Tk updates on the UI thread. Follow the existing worker/queue callback
 pattern and operation-lock coordination when modifying background operations.

@@ -97,7 +97,11 @@
   author, previewed for review and saved whole as new baseline JPEG files.
 - Mark files PodBox's `fetch_pb` saved in the Lyrics window and People pictures,
   as the Notes tab already did, from its manifest (read only), and describe using
-  both tools on one player in the README.
+  both tools on one player in [docs/fetch_pb.md](docs/fetch_pb.md).
+- Shorten the README to an overview, download and getting started with a list of
+  guides; the source installation, tests, library and artwork details moved to
+  `docs/run-from-source.md` and `docs/library-and-artwork.md`. Release history
+  stays in this changelog.
 
 ## 1.6.0-beta.1
 
