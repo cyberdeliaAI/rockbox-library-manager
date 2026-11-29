@@ -185,7 +185,7 @@ album artist (`Madonna; Charli XCX`) and for authors, from
 artist, album artist and title on the player (nothing is written), finds guests
 with PodBox's credit rules (`feat.`, `ft.`, `featuring`, `duet with`, `w/`, `f/`;
 library artists and `known_artists.txt` keep names such as *Earth, Wind & Fire*
-whole) and lists who has a picture. Names match as PodBox matches them (adapted
+whole) and lists who has a picture, marking pictures PodBox's `fetch_pb art` saved. Names match as PodBox matches them (adapted
 from its `art_name.c`): case, accents, punctuation and spaces are ignored, `&`
 equals "and", a leading "The" and a trailing ", The" are ignored, and
 "Pratchett, Terry" also matches "Terry Pratchett".

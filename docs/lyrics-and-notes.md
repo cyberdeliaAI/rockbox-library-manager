@@ -32,7 +32,9 @@ other. The window marks such files:
 | Audiobook or podcast | Skipped like the player skips spoken word |
 
 A `.lrc` without a byte-order mark is read in the player's default codepage, so
-the window notes non-ASCII UTF-8 files without one.
+the window notes non-ASCII UTF-8 files without one. Lyrics files PodBox's
+`fetch_pb lyrics` saved are marked `fetch_pb` (or `fetch_pb (edited)`), read from
+its manifest.
 
 **Look up missing on LRCLIB** asks [LRCLIB](https://lrclib.net) about tracks
 without lyrics PodBox shows (only when you press it), with the track's artist,

@@ -457,7 +457,9 @@ class PeopleDialog(_Worker):
         self.tree.delete(*self.tree.get_children())
         for index, person in enumerate(result):
             self.tree.insert("", "end", iid=str(index), tags=() if person.picture else ("missing",),
-                             values=(person.name, person.why, person.picture or "Missing"))
+                             values=(person.name, person.why, (person.picture + (f" · {person.source}"
+                                                                                  if person.source else ""))
+                                     or "Missing"))
         missing = sum(not p.picture for p in result)
         self.status.configure(text=f"{len(result)} people; {missing} without a picture. Select some, or fetch all "
                                    "missing pictures.")

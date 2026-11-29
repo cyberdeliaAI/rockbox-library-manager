@@ -1,4 +1,5 @@
 """Timed lyrics found the way PodBox finds them, LRCLIB matching (no network) and safe new .lrc files."""
+import hashlib
 import json
 import os
 import tempfile
@@ -231,6 +232,29 @@ class LyricsTests(unittest.TestCase):
         os.utime(self.track, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
         self.assertEqual(lyrics.save([proposal], self.music).skipped, ["01 Song.flac: changed since it was checked"])
         self.assertEqual(sorted(p.name for p in self.album.iterdir()), ["01 Song.flac"])
+
+    def test_lyrics_saved_by_fetch_pb_are_recognised_on_a_player_and_a_music_folder(self):
+        def manifest(folder, root, path, tool="lyric_fetch"):
+            folder.mkdir(parents=True, exist_ok=True)
+            relative = path.relative_to(root).as_posix().upper()      # fetch_pb's own spelling; FAT ignores case
+            (folder / "fetch-manifest.json").write_text(json.dumps({"version": 1, "files": {relative: {
+                "tool": tool, "sha1": hashlib.sha1(path.read_bytes()).hexdigest()}}}))
+
+        lrc = self.album / "01 Song.lrc"
+        lrc.write_text(TIMED)
+        manifest(self.music, self.music, lrc)
+        item = lyrics.scan([self.album], self.music)[0]
+        self.assertEqual((item.state, item.source), ("file", "fetch_pb"))
+        lrc.write_text(TIMED + "[00:09.00]mine\n")
+        self.assertEqual(lyrics.scan([self.album], self.music)[0].source, "fetch_pb (edited)")
+        manifest(self.music, self.music, lrc, tool="art_fetch")
+        self.assertEqual(lyrics.scan([self.album], self.music)[0].source, "")
+        device, album = make_player(self.base)
+        on_player = album / "01.lrc"
+        on_player.write_text(TIMED)
+        manifest(device / ".rockbox/fetch", device, on_player)
+        found = [t for t in lyrics.scan([device / "Music"], device) if t.file is not None]
+        self.assertEqual([(t.path.name, t.source) for t in found], [("01.flac", "fetch_pb")])
 
     def test_writes_on_a_player_are_journaled_and_never_overwrite(self):
         device, album = make_player(self.base)

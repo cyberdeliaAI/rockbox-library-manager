@@ -1,4 +1,6 @@
 """PodBox people-picture names, needs and verified writes; no network."""
+import hashlib
+import json
 import tempfile
 import unittest
 from argparse import Namespace
@@ -49,6 +51,13 @@ class PeopleTests(unittest.TestCase):
         self.assertEqual(found["Madonna"].picture, "/Artwork/People/MADONNA.jpg")
         self.assertEqual(found["Earth, Wind & Fire"].reasons["guest"], 1, "known library artist kept whole")
         self.assertIn("shared album artist", found["Charli XCX"].why)
+        self.assertEqual(found["Madonna"].source, "")
+        picture = self.device / "Artwork/People/MADONNA.jpg"
+        fetch = self.device / ".rockbox/fetch"
+        fetch.mkdir(parents=True)
+        (fetch / "fetch-manifest.json").write_text(json.dumps({"version": 1, "files": {
+            "Artwork/People/MADONNA.jpg": {"tool": "art_fetch", "sha1": hashlib.sha1(picture.read_bytes()).hexdigest()}}}))
+        self.assertEqual({p.name: p.source for p in pa.people_needed(self.device)}["Madonna"], "fetch_pb")
 
     def test_fetch_writes_square_jpeg_once_and_never_overwrites(self):
         args = Namespace(max_size=300)

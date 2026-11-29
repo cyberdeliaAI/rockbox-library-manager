@@ -229,6 +229,7 @@ class TrackLyrics:
     detail: str = ""
     tag_text: str = ""             # timed lyrics found in a tag, to save as .lrc
     stamp: tuple[int, int] = (0, 0)
+    source: str = ""               # "fetch_pb" when PodBox's fetch_pb lyrics saved the file (unchanged since)
 
     @property
     def shown(self) -> bool:
@@ -274,7 +275,8 @@ def _spoken(genres: list[str]) -> bool:
                               for g in keys)
 
 
-def inspect_track(path: Path, top: Path, listings: Listings) -> TrackLyrics:
+def inspect_track(path: Path, top: Path, listings: Listings,
+                  fetched: Optional[pc.FetchManifest] = None) -> TrackLyrics:
     from mutagen import File as MutagenFile
     from .tags import values_from_audio
     item = TrackLyrics(path)
@@ -300,6 +302,7 @@ def inspect_track(path: Path, top: Path, listings: Listings) -> TrackLyrics:
         return item
     if found is not None:
         item.file = found
+        item.source = fetched.source(found, "lyric_fetch") if fetched is not None else ""
         check = check_file(found)
         item.state = "broken" if check.problem else "file"
         item.detail = check.problem or check.note
@@ -346,7 +349,7 @@ def audio_files(folders: list[Path], cancel: threading.Event) -> list[Path]:
 def scan(folders: list[Path], top: Path, *, cancel: Optional[threading.Event] = None,
          progress: Progress = lambda _: None) -> list[TrackLyrics]:
     cancel = cancel or threading.Event()
-    listings = Listings()
+    listings, fetched = Listings(), pc.FetchManifest(top)
     tracks = audio_files(folders, cancel)
     result = []
     for number, path in enumerate(tracks, 1):
@@ -354,7 +357,7 @@ def scan(folders: list[Path], top: Path, *, cancel: Optional[threading.Event] = 
             break
         if number % 25 == 1:
             progress(f"Checking lyrics {number} of {len(tracks)}")
-        result.append(inspect_track(path, top, listings))
+        result.append(inspect_track(path, top, listings, fetched))
     return result
 
 

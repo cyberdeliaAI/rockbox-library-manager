@@ -17,8 +17,6 @@ verified local backup.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -32,7 +30,6 @@ READ_LIMIT = 32 * 1024        # a page is read only up to its first 32 KB
 MAX_LINKS = 512               # names past the 512th on a page stay plain text
 MAX_NAME = 192                # a longer name in brackets stays plain text
 CONFIG_KEY = "liner notes"
-FETCH_MANIFEST = (".rockbox", "fetch", "fetch-manifest.json")
 PIECES = {"albums", "tracks", "mentions", "pages", "played", "contents", "artist", "album", "year", "genre",
           "composer", "grouping", "comment", "tracks.count", "discs", "length", "plays", "track"}
 _PIECE = re.compile(r"\{\{\s*([A-Za-z.]+)")
@@ -165,21 +162,11 @@ def liner_notes_enabled(device: Path) -> Optional[bool]:
     return False
 
 
-def _fetch_manifest(device: Path) -> dict:
-    path = Path(device).joinpath(*FETCH_MANIFEST)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        files = data.get("files") if isinstance(data, dict) else None
-        return {str(k).casefold(): v for k, v in files.items() if isinstance(v, dict)} if isinstance(files, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def read_pages(device: Path, files: list[Path]) -> NotesIndex:
     """Pages from the file list the player listing found, with which one the player uses for each name."""
     device = Path(device)
     index = NotesIndex(enabled=liner_notes_enabled(device))
-    fetched = _fetch_manifest(device)
+    fetched = pc.FetchManifest(device)
     for path in files:
         relative = pc._relative(device, path)
         kind, name, folder = page_name(relative)
@@ -188,13 +175,7 @@ def read_pages(device: Path, files: list[Path]) -> NotesIndex:
         except OSError:
             continue
         page = Page(relative, path, kind, name, folder, size)
-        entry = fetched.get(relative.lstrip("/").casefold())
-        if entry and entry.get("tool") == "notes_fetch":
-            try:
-                same = hashlib.sha1(path.read_bytes()).hexdigest() == entry.get("sha1")
-            except OSError:
-                same = False
-            page.source = "fetch_pb" if same else "fetch_pb (edited)"
+        page.source = fetched.source(path, "notes_fetch") or "yours"
         if size > READ_LIMIT:
             page.note = "Larger than 32 KB: PodBox reads only the first 32 KB."
         index.pages.append(page)

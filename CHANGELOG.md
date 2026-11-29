@@ -90,6 +90,9 @@
   the way with the verified media conversion.
 - Read and export the play counts, ratings and play time kept by the player's
   database in **Listening history → On the player**.
+- Mark files PodBox's `fetch_pb` saved in the Lyrics window and People pictures,
+  as the Notes tab already did, from its manifest (read only), and describe using
+  both tools on one player in the README.
 
 ## 1.6.0-beta.1
 

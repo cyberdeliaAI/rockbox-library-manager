@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import guest_credits
-from .player_content import AUDIO_EXTENSIONS, ContentError, _skip, fat_name
+from .player_content import AUDIO_EXTENSIONS, ContentError, FetchManifest, _skip, fat_name
 
 PEOPLE = ("Artwork", "People")
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp")
@@ -93,6 +93,7 @@ class Person:
     name: str
     reasons: Counter = field(default_factory=Counter)
     picture: str = ""        # player path of an existing /Artwork/People picture
+    source: str = ""         # "fetch_pb" when PodBox's fetch_pb art saved that picture (unchanged since)
 
     @property
     def why(self) -> str:
@@ -260,8 +261,11 @@ def people_needed(device: Path, *, books: Optional[list] = None, cancel: Optiona
         for author in (book.book.authors if getattr(book, "book", None) else ())[:1]:
             add(author, "author")
     pictures = existing_pictures(device)
+    fetched = FetchManifest(device)
     for person in people.values():
         person.picture = next((pictures[k] for k in keys(person.name) if k in pictures), "")
+        if person.picture:
+            person.source = fetched.source(Path(device) / person.picture.lstrip("/"), "art_fetch")
     return sorted(people.values(), key=lambda p: (bool(p.picture), p.name.casefold()))
 
 

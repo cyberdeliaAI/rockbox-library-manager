@@ -214,7 +214,7 @@ class LyricsDialog(_Worker):
                 source = self.statuses.get(track.path, "")
                 source = {"not found": "LRCLIB has no lyrics", "plain only": "LRCLIB has only plain (untimed) lyrics",
                           "instrumental": "LRCLIB lists it as instrumental"}.get(source, source)
-            state = lyrics.STATE_TEXT.get(track.state, track.state)
+            state = lyrics.STATE_TEXT.get(track.state, track.state) + (f" · {track.source}" if track.source else "")
             tags = ("problem",) if track.state in ("broken", "unreadable", "above") else \
                 ("shown",) if track.shown else ()
             self.tree.insert("", "end", iid=key, tags=tags, values=(
@@ -248,7 +248,9 @@ class LyricsDialog(_Worker):
             if track is not None:
                 lines.append(str(track.path))
                 if track.file is not None:
-                    lines.append(f"Lyrics file: {track.file}")
+                    lines.append(f"Lyrics file: {track.file}" + {
+                        "fetch_pb": " (saved by PodBox's fetch_pb lyrics)",
+                        "fetch_pb (edited)": " (saved by PodBox's fetch_pb lyrics, edited since)"}.get(track.source, ""))
                 if track.detail:
                     lines.append(track.detail)
                 proposal = self.proposals.get(selection[0])

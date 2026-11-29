@@ -83,6 +83,53 @@ def _relative(device: Path, path: Path) -> str:
     return "/" + path.relative_to(device).as_posix()
 
 
+class FetchManifest:
+    """A read-only view of the files PodBox's fetch_pb wrote (tools/fetch/fetchlib.py Manifest): on a player
+    /.rockbox/fetch/fetch-manifest.json, on a music folder on this computer fetch-manifest.json at its top.
+    Paths are relative to that root; a file is fetch_pb's only while its SHA-1 still matches."""
+
+    NAME = "fetch-manifest.json"
+    MAX_BYTES = 32 * 1024 * 1024
+
+    def __init__(self, folder: Path) -> None:
+        folder = Path(folder).resolve()
+        player = next((p for p in (folder, *folder.parents) if (p / ".rockbox").is_dir()), None)
+        self.root = player or folder
+        path = (player / ".rockbox" / "fetch" if player else folder) / self.NAME
+        self.files: dict[str, dict] = {}
+        try:
+            if path.is_file() and not path.is_symlink() and path.stat().st_size <= self.MAX_BYTES:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                files = data.get("files") if isinstance(data, dict) else None
+                if isinstance(files, dict):
+                    self.files = {name_key(str(k)): v for k, v in files.items() if isinstance(v, dict)}
+        except (OSError, ValueError):
+            self.files = {}
+
+    def source(self, path: Path, tool: str) -> str:
+        """"fetch_pb" for a file the tool wrote and nobody changed since, "fetch_pb (edited)" once changed,
+        else "". Tools: lyric_fetch, notes_fetch, art_fetch."""
+        if not self.files:
+            return ""
+        path = Path(path).resolve()
+        try:
+            relative = path.relative_to(self.root).as_posix()
+        except ValueError:
+            relative = path.as_posix()
+        entry = self.files.get(name_key(relative))
+        if not entry or entry.get("tool") != tool:
+            return ""
+        try:
+            digest = hashlib.sha1()
+            with path.open("rb") as fp:
+                for block in iter(lambda: fp.read(1 << 16), b""):
+                    digest.update(block)
+            same = digest.hexdigest() == entry.get("sha1")
+        except OSError:
+            same = False
+        return "fetch_pb" if same else "fetch_pb (edited)"
+
+
 def lyrics_title_name(title: str) -> str:
     """A track title as PodBox names its lyrics file (strutil.c fix_path_part)."""
     return title.translate(_FIX_PART)
