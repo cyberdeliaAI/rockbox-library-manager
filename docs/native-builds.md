@@ -7,7 +7,10 @@ on the user's computer. The source installation remains available.
 ## Downloads and platform coverage
 
 - `rockbox-library-manager-vVERSION-windows-x64.zip`: extract the whole folder
-  and double-click `Rockbox Library Manager.exe`.
+  and double-click `Rockbox Library Manager.exe`. Next to it,
+  `rockbox-library-manager.exe` (with Windows' plain program icon) is the
+  [command line](#command-line); double-clicked, it opens the application too,
+  without leaving a console window open.
 - `rockbox-library-manager-vVERSION-macos-arm64.zip`: for Apple Silicon Macs.
 - `rockbox-library-manager-vVERSION-macos-x64.zip`: for Intel Macs.
   Extract the matching `.app` and move it to Applications.
@@ -77,7 +80,8 @@ See the tap README for migration from a manually installed app and maintenance.
 The command-line executable shares the same application and retains existing
 `artwork`, `artist`, `album`, `both` and credential-management commands.
 
-Windows, from the extracted directory:
+Windows, from the extracted directory in Command Prompt or PowerShell (a
+console program needs an executable of its own on Windows):
 
 ```powershell
 .\rockbox-library-manager.exe --version

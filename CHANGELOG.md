@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Windows: double-clicking the command-line `rockbox-library-manager.exe` now
+  opens the application without leaving a console window open behind it; from
+  Command Prompt or PowerShell it is still the command line. Only
+  `Rockbox Library Manager.exe` carries the app icon, so the application is the
+  obvious one to open.
 - Add **Player** to the sidebar with access to PodBox preparation, Rockbox
   database updates, media preparation, EQ, listening history and integrity checks.
 - Add read-only player inspection for firmware, PodBox layout, database masters,
