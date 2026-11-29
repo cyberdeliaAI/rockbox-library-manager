@@ -955,3 +955,258 @@ class KnownArtistsDialog(_Worker):
                 not messagebox.askyesno("Close", "Close without saving your changes?", parent=self.win):
             return
         self.win.destroy()
+
+
+class BookCoversDialog(_Worker):
+    """Covers for the player's e-books, audiobooks and podcasts, and pictures of their authors."""
+
+    ON, OFF = "☑", "☐"
+
+    def __init__(self, app, device: Path, *, size: int, cache: Optional[Path] = None,
+                 books: Optional[list] = None, on_done: Callable[[], None] = lambda: None):
+        from . import book_covers
+        self.covers = book_covers
+        self.app, self.device, self.size, self.on_done = app, Path(device), int(size), on_done
+        self.cache_path, self.books = cache, books
+        self.running = False
+        self.cancel = threading.Event()
+        self.works: list = []
+        self.found: dict[str, Any] = {}
+        self.chosen: set[str] = set()
+        self.after_scan: Optional[tuple[str, str]] = None
+        self._photo: Any = None
+        self.win = tk.Toplevel(app.root)
+        self.win.title("Covers for books and podcasts")
+        self.win.geometry("1060x700")
+        self.win.minsize(820, 520)
+        self.win.configure(bg=C["panel"])
+        self.win.transient(app.root)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        body = tk.Frame(self.win, bg=C["panel"], padx=18, pady=16)
+        body.pack(fill="both", expand=True)
+        footer = tk.Frame(body, bg=C["panel"])
+        footer.pack(side="bottom", fill="x", pady=(10, 0))
+        self.save_btn = ttk.Button(footer, text="Save selected", style="Accent.TButton", command=self.save)
+        self.save_btn.pack(side="left")
+        self.save_btn.state(["disabled"])
+        self.close_btn = ttk.Button(footer, text="Close", command=self.close)
+        self.close_btn.pack(side="right")
+        self.stop_btn = ttk.Button(footer, text="Stop", command=self.cancel.set)
+        self.stop_btn.pack(side="right", padx=8)
+        tk.Label(body, text="Covers for books and podcasts", bg=C["panel"], fg=C["text"],
+                 font=app.F.title).pack(anchor="w")
+        tk.Label(body, text="PodBox shows a book's or show's cover from /Artwork/Covers/<Author> - <Title>.jpg "
+                            "(<Show>.jpg for a podcast), a cover inside the e-book or the audio files, an image named "
+                            "after it, or an image in a folder it has to itself; an author's picture from "
+                            "/Artwork/People. Look up asks Audible (with an ASIN), Apple, Open Library and a "
+                            "podcast's feed, only when you press it, and only close matches by ISBN or by title and "
+                            "author are used. Covers are saved whole as baseline JPEG; nothing is replaced.",
+                 bg=C["panel"], fg=C["muted"], font=app.F.small, justify="left", anchor="w",
+                 wraplength=1010).pack(fill="x", pady=(4, 8))
+        row = tk.Frame(body, bg=C["panel"])
+        row.pack(fill="x")
+        self.lookup_btn = ttk.Button(row, text="Look up selected (or all missing)", command=self.look_up)
+        self.lookup_btn.pack(side="left")
+        self.retry_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(row, text="Ask again about ones not found before", variable=self.retry_var, bg=C["panel"],
+                       fg=C["text"], selectcolor=C["input"], activebackground=C["panel"],
+                       activeforeground=C["text"], font=app.F.small).pack(side="left", padx=(10, 0))
+        self.filter_var = tk.StringVar(value="Without a picture")
+        ttk.Combobox(row, textvariable=self.filter_var, state="readonly", width=20,
+                     values=("Without a picture", "Ready to save", "Everything")).pack(side="right")
+        self.filter_var.trace_add("write", lambda *_: self.render())
+        middle = tk.Frame(body, bg=C["panel"])
+        middle.pack(fill="both", expand=True, pady=(8, 6))
+        middle.columnconfigure(0, weight=1)
+        middle.rowconfigure(0, weight=1)
+        self.tree = ttk.Treeview(middle, columns=("save", "kind", "name", "status"), show="headings",
+                                 selectmode="extended", style="Health.Treeview")
+        for column, text, width in (("save", "Save", 50), ("kind", "Kind", 110), ("name", "Book, show or author", 330),
+                                    ("status", "Picture", 330)):
+            self.tree.heading(column, text=text)
+            self.tree.column(column, width=width, stretch=column in ("name", "status"),
+                             anchor="center" if column == "save" else "w")
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(middle, command=self.tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.tag_configure("shown", foreground=C["muted"])
+        self.tree.tag_configure("missing", foreground=C["warn"])
+        self.tree.bind("<<TreeviewSelect>>", lambda _: self.show_selected())
+        self.tree.bind("<Button-1>", self.on_click)
+        side = tk.Frame(middle, bg=C["panel"], width=250)
+        side.grid(row=0, column=2, sticky="ns", padx=(12, 0))
+        frame = tk.Frame(side, bg=C["input"], width=240, height=240)   # pixels: the label alone counts characters
+        frame.pack_propagate(False)
+        frame.pack()
+        self.preview = tk.Label(frame, bg=C["input"], text="", fg=C["muted"])
+        self.preview.pack(fill="both", expand=True)
+        self.detail = tk.Label(side, text="", bg=C["panel"], fg=C["muted"], font=app.F.small, anchor="nw",
+                               justify="left", wraplength=240)
+        self.detail.pack(fill="x", pady=(6, 0))
+        self.status = tk.Label(body, text="", bg=C["panel"], fg=C["muted"], font=app.F.small, anchor="w",
+                               justify="left", wraplength=1010)
+        self.status.pack(fill="x")
+        self.scan()
+
+    def busy(self, on: bool) -> None:
+        missing = any(not w.status for w in self.works)
+        self.lookup_btn.state(["disabled"] if on or not missing else ["!disabled"])
+        self.save_btn.state(["disabled"] if on or not self.chosen else ["!disabled"])
+        self.stop_btn.state(["!disabled"] if on else ["disabled"])
+
+    def progress(self, text: str) -> None:
+        self.app.ui_queue.put(("ui_callback", (lambda: self.alive() and self.running and
+                                               self.status.configure(text=text, fg=C["muted"]), ())))
+
+    def scan(self) -> None:
+        self.cancel.clear()
+        books = self.books
+        self.books = None  # the listing given by the caller is used once; later scans read the player again
+        self.start("Reading the player's books, audiobooks and podcasts…",
+                   lambda: self.covers.scan_works(self.device, books, cancel=self.cancel, progress=self.progress),
+                   self.scanned)
+
+    def scanned(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Could not read the player: {result}", fg=C["bad"])
+            return
+        self.works = result
+        self.found = {k: v for k, v in self.found.items() if any(w.key == k and not w.status for w in result)}
+        self.chosen &= set(self.found)
+        self.render()
+        missing = sum(not w.status for w in result)
+        message, colour = self.after_scan or (f"{len(result)} item(s), {missing} without a picture the player "
+                                              "shows. Nothing has been fetched yet.", C["muted"])
+        try:
+            pictures = self.covers.central_count(self.device)
+        except OSError:
+            pictures = 0
+        if pictures + missing > self.covers.CENTRAL_MAX:
+            message += (f" /Artwork/People and /Artwork/Covers hold {pictures} pictures; the player reads at most "
+                        f"{self.covers.CENTRAL_MAX} of them together.")
+            colour = C["warn"]
+        self.after_scan = None
+        self.status.configure(text=message, fg=colour)
+        self.busy(False)
+
+    def render(self) -> None:
+        if not self.alive():
+            return
+        selected = self.tree.selection()
+        self.tree.delete(*self.tree.get_children())
+        mode = self.filter_var.get()
+        for work in self.works:
+            found = self.found.get(work.key)
+            if mode == "Without a picture" and work.status or mode == "Ready to save" and not (
+                    found is not None and found.status == "found"):
+                continue
+            if work.status:
+                text, tag = f"Shown: {work.status}", "shown"
+            elif found is None:
+                text, tag = "Missing", "missing"
+            elif found.status == "found":
+                text, tag = f"{found.candidate.source}: {found.size[0]}×{found.size[1]}, " \
+                            f"{found.candidate.match:.0%} match", ""
+            else:
+                text, tag = found.note or found.status, "missing"
+            mark = (self.ON if work.key in self.chosen else self.OFF) if found is not None and \
+                found.status == "found" else ""
+            if not self.tree.exists(work.key):
+                self.tree.insert("", "end", iid=work.key, tags=(tag,) if tag else (),
+                                 values=(mark, self.covers.KIND_LABELS[work.kind], work.label, text))
+        for iid in selected:
+            if self.tree.exists(iid):
+                self.tree.selection_add(iid)
+        self.save_btn.state(["!disabled"] if self.chosen and not self.running else ["disabled"])
+
+    def look_up(self) -> None:
+        keys = set(self.tree.selection())
+        wanted = [w for w in self.works if not w.status and (not keys or w.key in keys)
+                  and (w.key not in self.found or self.found[w.key].status != "found")]
+        if not wanted:
+            self.status.configure(text="Select items without a picture, or clear the selection to look up all.")
+            return
+        cache = self.covers.MissCache(self.cache_path)
+        retry, size = self.retry_var.get(), self.size
+        self.cancel.clear()
+        self.start(f"Looking up {len(wanted)} picture(s)…",
+                   lambda: self.covers.look_up_all(wanted, size=size, cache=cache, retry=retry, cancel=self.cancel,
+                                                   progress=self.progress), self.looked_up)
+
+    def looked_up(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Lookup failed: {result}", fg=C["bad"])
+            return
+        for found in result:
+            self.found[found.work.key] = found
+            if found.status == "found":
+                self.chosen.add(found.work.key)
+        self.render()
+        count = sum(f.status == "found" for f in result)
+        self.status.configure(text=f"Found {count} of {len(result)}" + (" (stopped)" if self.cancel.is_set() else "")
+                                   + ". Check each picture on the right before saving.", fg=C["muted"])
+
+    def on_click(self, event) -> None:
+        if self.tree.identify_region(event.x, event.y) == "cell" and self.tree.identify_column(event.x) == "#1":
+            key = self.tree.identify_row(event.y)
+            found = self.found.get(key)
+            if found is not None and found.status == "found" and not self.running:
+                self.chosen.symmetric_difference_update({key})
+                self.render()
+
+    def show_selected(self) -> None:
+        from PIL import ImageTk
+        selection = self.tree.selection()
+        work = next((w for w in self.works if selection and w.key == selection[0]), None)
+        found = self.found.get(selection[0]) if selection else None
+        self._photo = None
+        if found is not None and found.status == "found":
+            image = self.covers.preview(found.data)
+            self._photo = ImageTk.PhotoImage(image) if image is not None else None
+        self.preview.configure(image=self._photo or "", text="" if self._photo else "No picture yet")
+        lines = []
+        if work is not None:
+            lines.append(work.label)
+            ids = ", ".join(x for x in (work.isbn and f"ISBN {work.isbn}", work.asin and f"ASIN {work.asin}") if x)
+            if ids:
+                lines.append(ids)
+            lines.append(f"Saves as {work.relative}")
+        if found is not None and found.candidate is not None:
+            c = found.candidate
+            lines.append(f"{c.source}: {c.artist + ' – ' if c.artist else ''}{c.title}".strip(" –"))
+        self.detail.configure(text="\n".join(lines))
+
+    def save(self) -> None:
+        chosen = [self.found[k] for k in sorted(self.chosen) if k in self.found]
+        if not chosen or self.running:
+            return
+        if not messagebox.askyesno("Save pictures", f"Save {len(chosen)} new picture(s) to the player's /Artwork?\n\n"
+                                   "Existing pictures are never replaced.", parent=self.win):
+            return
+        self.cancel.clear()
+        self.start("Saving pictures…", lambda: self.covers.save(self.device, chosen, cancel=self.cancel,
+                                                                 progress=self.progress), self.saved, lock=True)
+
+    def saved(self, result: Any) -> None:
+        if isinstance(result, Exception):
+            self.status.configure(text=f"Saving failed: {result}", fg=C["bad"])
+            return
+        self.app.log_app(f"Saved {len(result.saved)} book, podcast or author picture(s)" +
+                         (f"; skipped {len(result.skipped)}" if result.skipped else ""))
+        message = (f"Saved {len(result.saved)} picture(s). On the player, run Settings → Library → Maintenance → "
+                   "Update Art Cache, or PodBox preparation → Prepare artwork cache.")
+        if result.skipped:
+            message = f"Skipped {len(result.skipped)}: " + "; ".join(result.skipped[:3]) + ". " + message
+        self.after_scan = (message, C["warn"] if result.skipped else C["ok"])
+        self.chosen.clear()
+        self.on_done()
+        self.scan()
+
+    def close(self) -> None:
+        self.cancel.set()
+        if self.running:
+            self.status.configure(text="Stopping…")
+            self.win.after(200, self.close)
+            return
+        self.win.destroy()

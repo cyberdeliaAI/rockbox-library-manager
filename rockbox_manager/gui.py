@@ -909,6 +909,8 @@ class ArtworkApp:
                  "Find featured artists, shared album artists and authors without a picture and fetch them."),
                 ("Known artists…", self.open_known_artists,
                  "Keep names like \"Earth, Wind & Fire\" whole in guest credits (known_artists.txt)."),
+                ("Book covers…", self.open_book_covers,
+                 "Find covers for e-books, audiobooks and podcasts, and pictures of their authors."),
             ],
             "Music and listening": [
                 ("Lyrics…", self.open_player_lyrics,
@@ -978,6 +980,7 @@ class ArtworkApp:
         bar = tk.Frame(page, bg=C["bg"])
         bar.pack(fill="x", pady=(0, 8))
         for text, command in (("Add e-books…", lambda: self.open_add_content(kind="book")),
+                              ("Find covers…", self.open_book_covers),
                               ("Remove…", lambda: self.remove_selected_content("books"))):
             ttk.Button(bar, text=text, style="Small.TButton", command=command).pack(side="left", padx=(0, 7))
         self.books_note = tk.Label(page, text="", bg=C["bg"], fg=C["muted"], font=self.F.small, anchor="w",
@@ -1232,6 +1235,25 @@ class ArtworkApp:
             return
         self._people_dialog = PeopleDialog(self, device, work=local_app_dir() / "people-pictures",
                                            engine_args=self._engine_args(device), open_folder=open_in_file_manager)
+
+    def open_book_covers(self) -> None:
+        from .content_dialog import BookCoversDialog
+        device = self._player_root()
+        if device is None:
+            self.open_add_content()  # explains how to connect the player
+            return
+        previous = getattr(self, "_book_covers_dialog", None)
+        if previous is not None and previous.alive():
+            previous.win.lift()
+            return
+        listed = self._listed_player()
+        books = self.player_content.books if listed is not None and self.player_content is not None else None
+
+        def done() -> None:
+            self.refresh_player()
+
+        self._book_covers_dialog = BookCoversDialog(self, device, size=self.output_size(), books=books,
+                                                    cache=local_app_dir() / "book-cover-lookups.json", on_done=done)
 
     def open_known_artists(self) -> None:
         from .content_dialog import KnownArtistsDialog
@@ -1802,6 +1824,7 @@ class ArtworkApp:
         for label, command in (("Add to player…", self.open_add_content), ("Sync with player…", self.open_sync),
                                ("People pictures…", self.open_people_pictures),
                                ("Known artists…", self.open_known_artists),
+                               ("Covers for books and podcasts…", self.open_book_covers),
                                ("Lyrics…", self.open_player_lyrics),
                                ("New notes page…", self.new_notes_page),
                                ("PodBox preparation…", self.open_podbox_tools),

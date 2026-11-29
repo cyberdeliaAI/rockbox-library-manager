@@ -85,6 +85,11 @@ Screenshots from version 1.1.0-beta.1 on Windows.
   opening of their Wikipedia article (found through MusicBrainz), with the
   licence's source line, after a review. LRCLIB word timing is kept in `.lrc`
   files. See [lyrics and liner notes](docs/lyrics-and-notes.md).
+- Use **Player → Book covers…** (or **Find covers…** on the E-books tab) to find
+  missing covers for e-books, audiobooks and podcasts and pictures of their
+  authors, as PodBox's `fetch_pb art` does: checked the way the player looks,
+  looked up only on request, reviewed with a preview and saved as new files in
+  `/Artwork/Covers` and `/Artwork/People`.
 - Use **Player → Known artists…** to keep names such as *Earth, Wind & Fire*
   whole in PodBox's guest credits (`known_artists.txt`), with suggestions from
   the player's tags.
