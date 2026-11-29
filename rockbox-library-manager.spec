@@ -42,8 +42,13 @@ identity = os.environ.get("RLM_CODESIGN_IDENTITY") if sys.platform == "darwin" e
 icon = str(assets / ("app.icns" if sys.platform == "darwin" else "app.ico"))
 gui = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Rockbox Library Manager" + suffix,
           console=False, icon=icon, upx=False, codesign_identity=identity)
+# On Windows only the application carries the app icon; the command line gets Windows' plain one.
+# Double-clicked (a console of its own, not a terminal's), the command line hides that console at
+# once and hands over to the application (frozen_runtime.open_windowed_app).
+windows = sys.platform == "win32"
 cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="rockbox-library-manager" + suffix,
-          console=True, icon=icon, upx=False, codesign_identity=identity)
+          console=True, icon="NONE" if windows else icon, hide_console="hide-early" if windows else None,
+          upx=False, codesign_identity=identity)
 # Passing the CLI TOC keeps the GUI's bundle settings and main executable.
 collection = COLLECT(gui, [(Path(cli.name).name, cli.name, "EXECUTABLE")],
                      a.binaries, a.datas, name="Rockbox Library Manager", upx=False)
