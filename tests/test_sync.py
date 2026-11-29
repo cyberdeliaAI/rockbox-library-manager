@@ -25,11 +25,12 @@ class PlaylistTests(unittest.TestCase):
         mix = self.base / "Lib/Lists/mix.m3u8"
         mix.parent.mkdir()
         mix.write_text("\ufeff#EXTM3U\n#EXTINF:1,A - One\n../A/01 Ä.flac\n"
-                       f"{two}\nfile://{one.as_posix().replace(' ', '%20')}\n"
+                       f"{two}\nfile:///{one.as_posix().lstrip('/').replace(' ', '%20')}\n"
+                       f"file://{one.as_posix().replace(' ', '%20')}\n"
                        "http://radio.example/stream\nC:\\Music\\x.flac\n..\\B\\missing.flac\n", encoding="utf-8")
         result = pl.read_local(mix)
-        self.assertEqual(result.tracks, [one, two, one])
-        self.assertEqual(len(result.missing), 3 if os.name != "nt" else 2)
+        self.assertEqual(result.tracks, [one, two, one, one])
+        self.assertEqual(len(result.missing), 3)  # the stream, the other Windows path and the missing file
         legacy = self.base / "Lib/old.m3u"
         legacy.write_bytes("A/01 \xc4.flac\n".encode("cp1252"))
         self.assertEqual(pl.read_local(legacy).tracks, [one])

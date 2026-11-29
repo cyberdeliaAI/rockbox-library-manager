@@ -85,8 +85,13 @@ def read_local(path: Path, audio_extensions=None) -> LocalPlaylist:
         if entry.casefold().startswith("file:"):
             parsed = urlparse(entry)
             entry = unquote(parsed.path)
+            host = unquote(parsed.netloc)
             if re.match(r"^/[A-Za-z]:/", entry):
                 entry = entry[1:]  # file:///C:/Music/…
+            elif re.fullmatch(r"[A-Za-z]:", host):
+                entry = host + entry  # file://C:/Music/… (a common malformed form)
+            elif host and host.casefold() != "localhost":
+                entry = "\\\\" + host + entry.replace("/", "\\")  # file://server/share/… is a network path
         elif re.match(r"^[a-z][a-z0-9+.-]*://", entry, re.I):
             result.missing.append(line)  # Streams and other URLs cannot be copied.
             continue
