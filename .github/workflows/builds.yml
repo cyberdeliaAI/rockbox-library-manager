@@ -65,11 +65,31 @@ jobs:
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg --yes --no-progress
-      - name: Install FFmpeg (macOS)
-        if: runner.os == 'macOS'
+      - name: Install FFmpeg and SDL2 (Apple Silicon)
+        if: matrix.target == 'macos-arm64'
         run: |
           brew install ffmpeg
           brew install sdl2
+      - name: Install FFmpeg and SDL2 build files (Intel Mac)
+        if: matrix.target == 'macos-x64'
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Intel Homebrew builds the FFmpeg dependency tree from source. Keep
+          # the pinned test executable outside the environment PyInstaller scans.
+          echo "imageio-ffmpeg==0.6.0 --hash=sha256:9d2baaf867088508d4a3458e61eeb30e945c4ad8016025545f66c4b5aaef0a61" > ffmpeg.txt
+          python -m pip install --no-deps --only-binary=:all: --require-hashes --target ffmpeg-tool -r ffmpeg.txt
+
+          # The host engines only need SDL2 headers and sdl2-config.
+          curl -fsSL --retry 3 -o SDL2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
+          echo "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165  SDL2.tar.gz" | shasum -a 256 -c -
+          tar -xzf SDL2.tar.gz
+          cd SDL2-2.32.10
+          ./configure --prefix="$RUNNER_TEMP/mac-tools"
+          make install-bin install-hdrs
+          ln -s "$RUNNER_TEMP/ffmpeg-tool/imageio_ffmpeg/binaries/ffmpeg-macos-x86_64-v7.1" "$RUNNER_TEMP/mac-tools/bin/ffmpeg"
+          "$RUNNER_TEMP/mac-tools/bin/ffmpeg" -version
+          "$RUNNER_TEMP/mac-tools/bin/sdl2-config" --version
+          echo "$RUNNER_TEMP/mac-tools/bin" >> "$GITHUB_PATH"
       - name: Check out pinned PodBox engine source
         if: hashFiles('scripts/build_podbox.py') != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

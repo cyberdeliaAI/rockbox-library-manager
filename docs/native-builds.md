@@ -128,6 +128,11 @@ native drag and drop, exercise SQLite scanning, FLAC tags, JPEG resizing and
 verified backups, and check CLI help/version dispatch and HTTPS certificate data.
 If FFmpeg is installed, they also perform and verify a real audio conversion.
 CI requires that FFmpeg check to run; FFmpeg is still not included in downloads.
+On Intel Macs the workflow uses the FFmpeg executable from a pinned
+`imageio-ffmpeg` wheel and installs the SDL2 headers and configuration tool
+from an upstream release. Both downloads are checked against SHA-256 digests
+and stay in the runner's temporary directory. This avoids compiling the
+Homebrew FFmpeg dependency tree during Intel builds.
 The new PodBox checks additionally exercise actual native database/artwork engines,
 decode and analyse a WAV through the bundled host codec, and export a numerical EQ
 refit. Helpers and `.codec` libraries are part of Mac signing/notarization. Their
