@@ -19,6 +19,7 @@ from .frozen_runtime import external_environment
 APP_NAME = "Rockbox Library Manager"
 USER_AGENT = f"RockboxLibraryManager/{APP_VERSION}"
 EXCLUDED_DIRS = {"$recycle.bin", "system volume information"}
+DISC_FOLDER = re.compile(r"(?i)(?:cd|disc|disk)[ _-]*\d{1,2}")
 IS_MAC = sys.platform == "darwin"
 MOD = "Command" if IS_MAC else "Control"
 MOD_LABEL = "⌘" if IS_MAC else "Ctrl+"

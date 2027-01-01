@@ -24,10 +24,12 @@ also update Rockbox's derived canonical-artist index. Folder moves completed by
 this version's **Fix folders on disk** are recorded locally and can update the
 indexed file paths without guessing which track moved.
 
-Each of these tags must have one value per file, and a year must start with four
-digits. **Library Health → Analyze library → Database** lists the albums that
-would stop an update (for example a FLAC with two `GENRE` fields), and the tag
-editor always saves exactly one value per field.
+Each tag may contain at most one distinct non-empty value per file. Repeated
+identical values are accepted. Dates can use a four-digit year or a form such as
+`YYYY-MM-DD`. **Library Health → Analyze library → Database** reports conflicting
+values and unreadable years on the tracks it checks. Select **Check every track**
+to go beyond the default sample. The database preview checks the actual indexed
+tracks before any update.
 
 New tracks, deleted tracks, unrecorded moves, other metadata fields and artwork
 are outside this operation. Use Rockbox's **Update Now** for library additions

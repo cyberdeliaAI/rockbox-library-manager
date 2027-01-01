@@ -95,6 +95,23 @@ class PlayerContentTests(unittest.TestCase):
         self.assertEqual((result.backup / "Games/My Copy.pbg").read_bytes()[:4], b"PBG1")
         self.assertEqual((self.device / "Books/Frank Herbert/DUNE.epub").read_bytes(), b"someone else's file")
 
+    def test_journal_does_not_reuse_an_existing_temporary_file(self):
+        other = self.device / ".rockbox" / (pc.JOURNAL + ".tmp")
+        other.write_bytes(b"another write")
+        pc._write_journal(self.device, {"schema": 1, "partials": []})
+        self.assertTrue(pc.interrupted(self.device))
+        self.assertEqual(other.read_bytes(), b"another write")
+        pc.recover_add(self.device)
+        self.assertEqual(list(other.parent.glob(".rlm-*.tmp")), [])
+
+    def test_player_path_rejects_a_link_to_another_player_folder(self):
+        try:
+            (self.device / "Books").symlink_to(self.device / "Music", target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        with self.assertRaisesRegex(pc.ContentError, "link"):
+            pc._player_path(self.device, "/Books/Book.epub")
+
     def test_duplicate_sources_and_disc_folders_never_collide_during_the_copy(self):
         (self.device / "Games").mkdir()
         original = build(meta_entries=((1, "Cave Run"), (3, "1.0")))

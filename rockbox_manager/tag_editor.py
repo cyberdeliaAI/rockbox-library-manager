@@ -67,7 +67,7 @@ class TagEditorDialog:
     Reading tags happens off the UI thread. A blank value is never interpreted
     as deletion: removing a tag requires checking the dedicated Clear box. Every
     value a file holds is read, because Rockbox keeps one value per tag and the
-    database update refuses files with several.
+    database update refuses files with several distinct values.
     """
 
     FIELDS = tags.EDIT_FIELDS
@@ -255,7 +255,8 @@ class TagEditorDialog:
             text=f"{len(files)} audio file" + ("" if len(files) == 1 else "s") + " - only checked fields will be changed"
         )
         for key, _label in self.FIELDS:
-            per_file = [tuple(v.get(key, [])) for v in values.values()]
+            # Match the database's distinct-value check. Keep the original lists for the review.
+            per_file = [tuple(dict.fromkeys(v.get(key, []))) for v in values.values()]
             uniques = set(per_file)
             several = [t for t in per_file if len(t) > 1]
             value, color = "", C["faint"]
@@ -462,7 +463,8 @@ class TagEditorDialog:
             try:
                 for plan in plans:
                     try:
-                        changed += tags.write_edits(plan.path, edits)
+                        reviewed = {key: edits[key] for key in plan.changed}
+                        changed += tags.write_edits(plan.path, reviewed, expected=plan.before)
                     except Exception as exc:
                         failed.append(f"{plan.path.name}: {exc}")
             finally:
@@ -478,12 +480,13 @@ class TagEditorDialog:
             return
         if failed:
             self.save_btn.state(["!disabled"])
-            self.status.configure(text=f"Saved {changed}; {len(failed)} failed. See Activity log.", fg=C["bad"])
+            self.status.configure(text=f"Saved {changed}, {len(failed)} failed. See Activity log and reopen the album "
+                                       "before retrying.", fg=C["bad"])
             for line in failed:
                 self.app.log_app("Tag edit failed: " + line)
             return
         changed_fields = ", ".join(edits.keys())
         self.app.log_app(f"Tags updated in {self.folder}: {changed_fields} ({changed} tracks)")
         self.app.toast.show(f"Tags saved to {changed} track" + ("" if changed == 1 else "s") +
-                            ". Use Settings > Rockbox database to update the iPod index.", "ok", ms=7000)
+                            ". For indexed Rockbox tracks, use Player → Rockbox database…", "ok", ms=7000)
         self.win.destroy()

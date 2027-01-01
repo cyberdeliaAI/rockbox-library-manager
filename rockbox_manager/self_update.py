@@ -24,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -120,7 +121,7 @@ def fetch_verified(url: str, asset: dict, folder: Path, *, progress: Progress = 
         raise UpdateError("The release does not describe a verifiable download.")
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
-    final, partial = folder / name, folder / f".{name}.part"
+    final, partial = folder / name, None
     digest, received = hashlib.sha256(), 0
     try:
         with session_factory() as session:
@@ -144,7 +145,8 @@ def fetch_verified(url: str, asset: dict, folder: Path, *, progress: Progress = 
                 declared = response.headers.get("Content-Length")
                 if declared is not None and declared.isdigit() and int(declared) != size:
                     raise UpdateError("The download size differs from the release.")
-                with partial.open("wb") as fp:
+                with tempfile.NamedTemporaryFile(dir=folder, prefix=".rlm-", suffix=".part", delete=False) as fp:
+                    partial = Path(fp.name)
                     for chunk in response.iter_content(1024 * 1024):
                         if cancel.is_set():
                             raise UpdateError("Download cancelled; nothing was kept.")
@@ -163,8 +165,8 @@ def fetch_verified(url: str, asset: dict, folder: Path, *, progress: Progress = 
     except requests.RequestException as exc:
         raise UpdateError("The download failed. Check the connection and try again.") from exc
     finally:
-        if partial.exists():
-            partial.unlink()
+        if partial is not None:
+            partial.unlink(missing_ok=True)
 
 
 def _run(args: Sequence[str], run: Runner, *, timeout: float = 120) -> subprocess.CompletedProcess:

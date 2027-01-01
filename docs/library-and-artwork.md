@@ -2,6 +2,13 @@
 
 The library view lists the artists and albums in your music folder from a local
 SQLite index and thumbnail cache. Artist search ignores case and accents.
+The fast scan looks for audio files directly inside `Artist/Album` or one
+level below it in numbered disc folders such as `CD1`, `Disc 02` or `Disk-2`.
+It checks folder and file names without opening tags. A box set appears once
+under its album folder, even when some tracks sit alongside the discs.
+Other subfolders such as `Extras` do not qualify an album on their own.
+Rescan an existing library to include previously missing albums, then run
+Health again. Sync still lets you select individual disc folders.
 Album details, the extra health checks and background information are described
 in [album details, health checks and updates](library-details.md).
 
@@ -50,7 +57,7 @@ an album. The filters group the results:
 - **Duplicates**: artist folders that differ only in accents, case or punctuation.
 - **Tags**: folder names that don't match the tags, albums whose tracks disagree,
   and missing or unreadable tags.
-- **Database**: several values in one tag (for example two `GENRE` fields) and
+- **Database**: different values in one tag (for example two different `GENRE` fields) and
   years such as `c. 1982`. Rockbox keeps one value per tag, and
   **Player → Rockbox database…** stops at these files until they are fixed.
 - **Genres**: combined text such as `Pop;Rock`, which Rockbox lists as a genre of
@@ -58,7 +65,15 @@ an album. The filters group the results:
   differences are already merged by Rockbox).
 - **Missing info**: no year, no genre, or missing or duplicate track numbers.
 
-Select an album issue and choose **Edit tags…** to fix it.
+The result shows how many tracks Health read out of those found in indexed
+album folders. Changing the checkbox affects the next analysis. **Incomplete
+scan** under **Tags** means that an album could not be fully listed, changed
+during analysis or no longer contains supported tracks. Check the folder,
+rescan the library and run Health again.
+
+Use **Edit tags…** for album artist, artist, album, date and genre. For
+track numbers and titles, inspect **Album details…** and use a separate
+tag editor if a correction is needed.
 
 Library Health only reads files during analysis. Folder repairs, artwork saves
 and tag edits are explicit actions that can modify the selected music library.
@@ -76,6 +91,9 @@ Years must be `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
 changes grouped (for example `Genre: “Pop;Rock” → “Pop” · 12 tracks`). Tracks that
 already have the new values are not rewritten. Clearing a tag requires an
 explicit choice and confirmation.
+If another editor changed a value you were about to replace, that track is
+skipped. Other tracks can still be saved. Check the Activity log and reopen
+the album for a fresh review. Fields without a change in the review are left alone.
 
 ## Duplicate artists
 

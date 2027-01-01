@@ -63,6 +63,23 @@ class AlbumDialogTests(unittest.TestCase):
         self.assertTrue(done())
         self.assertFalse(self.errors, "\n".join(self.errors))
 
+    def test_health_shows_actual_coverage_and_never_opens_a_different_library(self):
+        track(self.album, "04.flac", title="Last", tracknumber="4", artist="Artist", album="Album")
+        gui.HealthScanner(self.app.db, self.music, lambda *_: None).scan()
+        self.app.set_view("health")
+        self.app.health_thorough_var.set(True)
+        self.app.refresh_health_view()
+        self.assertIn("3 of 4 tracks read", self.app.health_subtitle.cget("text"))
+        self.app.selected_health_issue_id = self.app.db.health_issues()[0]["id"]
+        other = self.base / "Other"
+        (other / "Artist/Album").mkdir(parents=True)
+        self.app.music_root_var.set(str(other))
+        with patch.object(gui, "TagEditorDialog") as editor, patch.object(gui, "open_in_file_manager") as folder:
+            self.app.edit_health_tags()
+            self.app.open_health_folder()
+        editor.assert_not_called()
+        folder.assert_not_called()
+
     def open(self):
         item = self.app.db.physical_items("album")[0]
         self.app.selected_item_id = item.id

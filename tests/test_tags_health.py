@@ -67,6 +67,25 @@ class TagTests(unittest.TestCase):
         lines = tags.review_lines(tags.plan_edits(files, {"genre": ("set", "Pop")}))
         self.assertEqual(lines, ["Genre: (empty) → “Pop” · 1 track", "Genre: “Pop;Rock” → “Pop” · 14 tracks"])
 
+    def test_review_does_not_clear_new_values_or_rewrite_a_completed_edit(self):
+        path = track(self.album, "01.flac", date="2000", genre="Jazz")
+        before = {"date": ["2000"], "genre": ["Rock"]}
+        with self.assertRaisesRegex(tags.TagError, "Genre changed"):
+            tags.write_edits(path, {"date": ("set", "2001"), "genre": ("clear", "")}, expected=before)
+        self.assertEqual(FLAC(path)["date"], ["2000"])
+        self.assertFalse(tags.write_edits(path, {"genre": ("set", "Jazz")}, expected=before))
+
+    def test_tag_edit_refuses_a_link_to_another_track(self):
+        path = track(self.album, "01.flac", genre="Jazz")
+        link = self.album / "02.flac"
+        try:
+            link.symlink_to(path)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        with self.assertRaisesRegex(tags.TagError, "symbolic link"):
+            tags.write_edits(link, {"genre": ("clear", "")})
+        self.assertEqual(FLAC(path)["genre"], ["Jazz"])
+
 
 class HealthTests(unittest.TestCase):
     def setUp(self):
@@ -90,6 +109,21 @@ class HealthTests(unittest.TestCase):
 
     def test_clean_album_has_no_issues(self):
         self.album("Clean", "Album", {}, {}, {})
+        self.assertEqual(self.scan(), {})
+
+    def test_disc_only_album_reaches_health_with_separate_numbering(self):
+        for disc in ("CD1", "Disc 2"):
+            for number in ("1", "2"):
+                track(self.music / "Band" / "Show" / disc, f"{number}.flac", artist="Band", albumartist="Band",
+                      album="Show", tracknumber=number, title=f"Track {number}", date="2001", genre="Rock")
+        self.assertEqual(self.scan(thorough=True), {})
+        self.assertEqual(self.db.get_meta("health_coverage"), "4 of 4 tracks read")
+        self.assertEqual([a.relative_path for a in self.db.physical_items("album")], ["Band/Show"])
+
+    def test_identical_repeated_values_are_not_database_blockers(self):
+        from rockbox_manager import rockbox_database
+        self.album("Clean", "Album", {"genre": ["Rock", "Rock"]})
+        self.assertEqual(rockbox_database._metadata(self.music / "Clean/Album/01.flac")["genre"], "Rock")
         self.assertEqual(self.scan(), {})
 
     def test_separator_only_genres_are_reported_without_aborting_health(self):

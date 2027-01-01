@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import stat
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,22 +48,37 @@ def duration_text(seconds):
 
 def album_files(folder: Path, cancel: threading.Event) -> tuple[list[Path], list[str]]:
     """Enumerate with explicit traversal errors, so partial listings cannot imply gaps."""
-    folder = folder.resolve()
+    root = folder.resolve()
     errors = []
     files = []
     for parent, directories, names in os.walk(folder, onerror=lambda e: errors.append(str(e))):
         if cancel.is_set():
             break
+        # Check the directory once. Only links need another full path resolution.
+        current = Path(parent)
+        if current != folder:
+            try:
+                current.resolve(strict=True).relative_to(root)
+            except (OSError, RuntimeError, ValueError) as exc:
+                errors.append(str(exc))
+                directories.clear()
+                continue
         directories[:] = sorted(d for d in directories if not d.startswith(".") and d.casefold() not in EXCLUDED_DIRS)
         for name in names:
             if cancel.is_set():
                 return files, errors
-            path = Path(parent) / name
-            if name.startswith(".") or path.suffix.casefold() not in engine.AUDIO_EXTS or not path.is_file():
+            path = current / name
+            if name.startswith(".") or path.suffix.casefold() not in engine.AUDIO_EXTS:
                 continue
             try:
-                path.resolve(strict=True).relative_to(folder)
-            except (OSError, ValueError) as exc:
+                mode = path.lstat().st_mode
+                if stat.S_ISLNK(mode):
+                    path.resolve(strict=True).relative_to(root)
+                    mode = path.stat().st_mode
+                if not stat.S_ISREG(mode):
+                    errors.append(f"{name} is not a regular file")
+                    continue
+            except (OSError, RuntimeError, ValueError) as exc:
                 errors.append(f"{name}: {exc}")
                 continue
             files.append(path)

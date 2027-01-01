@@ -1,112 +1,107 @@
 # Changelog
 
-## Unreleased
+## 1.6.0-beta.2
 
-- Windows: double-clicking the command-line `rockbox-library-manager.exe` now
-  opens the application without leaving a console window open behind it; from
-  Command Prompt or PowerShell it is still the command line. Only
-  `Rockbox Library Manager.exe` carries the app icon, so the application is the
-  obvious one to open.
-- Add **Player** to the sidebar with access to PodBox preparation, Rockbox
-  database updates, media preparation, EQ, listening history and integrity checks.
-- Add read-only player inspection for firmware, PodBox layout, database masters,
-  artwork-cache location, sound-index record count and interrupted installations.
-- Show a sidebar link to the release page when a newer stable version is available.
-- Accept PodBox databases with audiobook series numbers, which PodBox stores in
-  the upper half of each entry's flag word; the Rockbox database updater and
-  PodBox preparation preserve them verbatim and still refuse unknown flag bits.
-- Read PodBox's typed EQ presets (`eq filter N: cutoff, q, gain, TYPE`) in EQ
-  Refit, fit each band with its own filter type and export in the source format.
-- Import PodBox's default `playback.log` (and rotated `playback_NNNN.log`) into
-  listening history with an explicit UTC offset, reading each logged track's tags
-  on the player the way PodBox fills `.scrobbler.log`, so both logs deduplicate.
-- Build the PodBox preparation engines and host codecs from PodBox
-  `a438f3a`, adding full Unicode names, series numbers and current soundscan flags.
-- Keep a private, rotating application log (1 MiB × 3, owner-only on POSIX, with
-  credentials masked) for errors in the packaged app, which has no console.
-  Unexpected interface and worker errors are logged with their traceback and
-  reported once; **Settings → Local data → Open log folder** opens the logs.
-- Save settings atomically with a `config_version`, and keep an unreadable
-  settings file for recovery instead of overwriting it.
-- Verify every attached release download against its SHA-256 digest and support
-  draft-first publication; pin workflow actions to commit SHAs with Dependabot
-  updates and add a single aggregated **Verified** test check.
-- Show release notes and the time of the last check in **Settings → Application
-  updates**, and offer a release only once this system's download is attached
-  with a SHA-256 digest. Install verified updates in the app: signed Mac apps
-  (same Developer ID team, Gatekeeper, version) are swapped and restarted,
-  Homebrew copies use `brew upgrade --cask`, and Windows/Linux receive a
-  verified download to extract. Automatic checks remain optional and off.
-- Turn **Player** into the central place for the connected player: name, model,
-  firmware, storage bar, layout, database and sound-index files, the last local
-  library backup and interrupted installations, read from fixed paths only.
-- Keep only settings in **Settings**; open tools from **Player** or the new
-  **Player** menu. Add **Help** with a welcome guide (shown once on a first start
-  without a music folder), keyboard shortcuts, the user guide, issue reporting
-  and the log folder.
-- Add **Add to player…** for albums, PodBox games and e-books: reviewed placement
-  in `/Music/<Album artist>/<Album>`, `/Games` and `/Books/<Author>`, FAT-safe
-  names and path lengths, case-insensitive collision checks (never overwriting),
-  free-space checks, hidden verified copies with a recovery journal, and game
-  updates by save id with a backup of the previous cart.
-- List games (with logos, save-id and compatibility checks) and e-books (DRM and
-  format checks) on the player; back up game saves; remove games and e-books
-  into verified local backups; fetch SHA-256-verified games from
-  cyberdeliaAI/podbox-games for review.
-- Add **Sync with player**: choose artists, albums and playlists from a library on
-  this computer, review additions, updates, optional removals and kept files with
-  a size check, and sync through verified hidden copies. A manifest and an
-  append-only log on the player record what was copied; files the app did not
-  copy, copies changed on the player and copies whose source is gone are kept,
-  and nothing is removed when the library looks unavailable.
-- Read `.m3u`/`.m3u8` playlists from this computer in **Add to player** (tracks to
-  their album folders, the playlist to `/Playlists` as `.m3u8`), and list
-  `/Playlists` on the player with missing-track checks and backed-up removal.
-- Add **People pictures…**: list featured artists, shared album artists and
-  authors PodBox shows a picture for, matched with PodBox's name rules, and
-  fetch missing ones into `/Artwork/People` through the existing artist-artwork
-  sources without replacing existing pictures.
-- Add **Lyrics…** for an album, an artist or the whole player: check each track
-  the way PodBox's Lyrics screen finds lyrics (`.lrc`/`.lrc8`/`.snc` by track
-  name or title up the folders, MP3 SYLT), flag files it can't show (UTF-16,
-  untimed), save timed lyrics kept in tags as `.lrc`, and look up missing ones on
-  LRCLIB on request for review. New `.lrc` files are UTF-8 with a byte-order mark,
-  verified, and never replace a file; lookups LRCLIB couldn't answer are cached
-  privately. Lyrics now go with playlist tracks in **Add to player** and **Sync**.
-- Add liner notes and biographies: a **Notes** tab on the Player page lists PodBox
-  pages in `/Notes` and beside the music (which one the player uses, pages from
-  `fetch_pb`, whether liner notes are on) and writes, edits and removes them;
-  **Liner notes…** edits an album's `notes.md`. The editor inserts a section per
-  track from the tags, PodBox's pieces and, on request, TheAudioDB text with its
-  source, and checks PodBox's limits. New pages never replace a file; edits are
-  saved only if the page is unchanged since it was opened, after a verified backup.
-- Keep LRCLIB's word timing in new `.lrc` files (enhanced LRC, read by PodBox's
-  Highlight Sung Words), falling back to line timing when it can't be read.
-- Add **From Wikipedia…** to the Notes tab and the page editor: the opening of an
-  album's or artist's Wikipedia article, found through MusicBrainz and Wikidata,
-  only on request, with Wikipedia's CC BY-SA source line; pages are reviewed and
-  saved as new files only.
-- Add **Known artists…**: edit `/.rockbox/library/user/known_artists.txt` with
-  suggestions for guest credits PodBox splits into several names, saved after a
-  review with a verified backup.
-- Sync merges a playlist edited on both the player and this computer, keeping the
-  player's additions and removals in later syncs too, after a verified backup of
-  the player's version; it can also convert hi-res FLAC to 16-bit / 44.1 kHz on
-  the way with the verified media conversion.
-- Read and export the play counts, ratings and play time kept by the player's
-  database in **Listening history → On the player**.
-- Add **Book covers…**: covers for the player's e-books, audiobooks and podcasts
-  and pictures of their authors, adapted from PodBox's `fetch_pb art`. Pictures the
-  player already shows are detected its way; candidates from Audnexus, Apple, Open
-  Library and podcast feeds are looked up on request, matched by ISBN or title and
-  author, previewed for review and saved whole as new baseline JPEG files.
-- Mark files PodBox's `fetch_pb` saved in the Lyrics window and People pictures,
-  as the Notes tab already did, from its manifest (read only), and describe using
-  both tools on one player in [docs/fetch_pb.md](docs/fetch_pb.md).
-- Shorten the README to an overview, download and getting started with a list of
-  guides; the source installation, tests, library and artwork details moved to
-  `docs/run-from-source.md` and `docs/library-and-artwork.md`. Release history
-  stays in this changelog.
+The second 1.6 beta brings one-way music and playlist sync, a **Player** view
+and tools for lyrics, notes, pictures, games and books. It also improves
+Library Health, tag editing and recovery from interrupted transfers.
+
+**Upgrading from beta 1?** Rescan the library and run Health again to include
+albums stored entirely in numbered disc folders. Review your first sync with
+removals off, the default. Beta builds are available through GitHub Releases.
+Homebrew and in-app update checks continue to follow stable releases.
+
+### Music and playlist sync
+
+- Choose artists, albums and playlists on this computer in **Player → Sync…**.
+  Review additions, updates, optional removals and kept files. The space check
+  includes room for a replacement alongside the old file.
+- Inspect every page of the plan, filter removals and copy full paths. Export
+  all rows, choices and warnings to a new local JSON file. Filters affect only
+  the display. Changing the library path or selection clears the review.
+- Read `.m3u` and `.m3u8` playlists, copy tracks and lyrics to their album
+  folders and write `.m3u8` lists to `/Playlists`. Check player playlists for
+  missing tracks and back them up before removal.
+- Merge edits from both sides after a verified local backup. If repeated
+  tracks make the result ambiguous, compare the numbered lists and choose
+  the merge, the player version or the computer version before syncing.
+  Tracks still needed by selected player playlists are kept on later syncs.
+- Convert hi-res FLAC to 16-bit / 44.1 kHz during transfer with optional
+  FFmpeg. The source stays untouched. Generated playlists omit tracks whose
+  first conversion failed and include them after a successful retry.
+- Sync tracks its own copies in a player manifest and recovery log. Removal
+  skips changed files, files copied by other tools and copies whose source
+  is missing. An incomplete selection or unavailable library blocks removals.
+  Sync rechecks files before replacement or removal and reports cancelled,
+  partial and failed attempts separately from the last completed sync.
+
+### Player, games and books
+
+- Open **Player** to see the model, firmware, storage, PodBox layout, database
+  files, artwork cache, sound index, latest local library backup and interrupted
+  installations. Inspection is read-only. The sidebar and **Player** menu
+  also open preparation, database, media, EQ, history and integrity tools.
+- Use **Add to player…** to review where albums, playlists, games and e-books
+  will go. Transfers check FAT names, collisions and free space, verify hidden
+  copies and keep a journal for recovery.
+- Browse games and e-books, check game compatibility and book formats or DRM,
+  and back up game saves. Game updates match the save ID and back up the
+  previous cart. Removals keep verified local backups. Catalogue downloads
+  from cyberdeliaAI/podbox-games are checked against SHA-256 before review.
+
+### Lyrics, notes and artwork
+
+- Check lyrics using PodBox's file and MP3 SYLT rules. Save timed lyrics from
+  tags or review LRCLIB results on request. New UTF-8 `.lrc` files preserve
+  word timing when available and never overwrite existing lyrics.
+- Manage liner notes and biographies in **Notes**. See which page PodBox
+  uses, add track sections and review text from TheAudioDB or Wikipedia on
+  request. Wikipedia openings include a CC BY-SA source line and are saved
+  as new pages. Edits check for changes and back up the original first.
+- Find missing pictures for guests, shared album artists and authors in
+  **People pictures…**. Review and back up edits to `known_artists.txt`
+  when PodBox splits one artist into several names.
+- Use **Book covers…** to find and preview covers for e-books, audiobooks
+  and podcasts, plus author pictures. Save new baseline JPEGs without
+  replacing existing files.
+- Identify files saved by PodBox's `fetch_pb` in Lyrics, Notes and People
+  pictures. See [using both tools on one player](docs/fetch_pb.md).
+
+### Library, tags and PodBox compatibility
+
+- Index music in `CD1`, `Disc 2` and similar subfolders as one album.
+  Library Health reports how many tracks it read, flags incomplete listings
+  and clears stale results when switching libraries. Checks handle malformed
+  numbers, separate disc numbering and repeated identical tags.
+- Skip conflicting tag edits, write only the reviewed fields and avoid
+  rewriting unchanged album artists during folder merges.
+- Import PodBox `playback.log` and rotated logs with an explicit UTC offset.
+  Matching plays from `.scrobbler.log` are counted once. View and export
+  play counts, ratings and play time from the player database.
+- Support audiobook series numbers in PodBox databases and typed filters in
+  EQ Refit. Preserve the preset format on export. The preparation engines
+  and matching host codecs use PodBox `a438f3a` with full Unicode names,
+  series numbers and updated soundscan flags.
+
+### Startup, updates and diagnostics
+
+- On Windows, double-clicking `rockbox-library-manager.exe` opens the app
+  without leaving a console behind. It still runs as a CLI from a terminal.
+  Only `Rockbox Library Manager.exe` carries the application icon.
+- Find the welcome guide, shortcuts, issue reporting and logs in **Help**.
+  The [README](README.md) links to the workflow and installation guides.
+- Show a sidebar link for newer stable releases. **Settings → Application
+  updates** shows the last check and release notes. Automatic checks remain
+  off by default. Each download uses its own temporary file and requires
+  a matching SHA-256 digest.
+- Install verified updates for signed Mac apps after checking the signing
+  team, Gatekeeper and version. Homebrew installations use the cask upgrade.
+  Windows and Linux users receive a verified archive to extract.
+- Save versioned settings atomically, retain unreadable settings for recovery
+  and record unexpected errors in a private rotating log with credentials
+  masked. Open it from **Settings → Local data → Open log folder**.
+- Verify every attached download before publishing a draft release. Pin
+  workflow actions to commit IDs and aggregate CI results in **Verified**.
 
 ## 1.6.0-beta.1
 

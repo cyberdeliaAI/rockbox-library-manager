@@ -34,6 +34,8 @@ import requests
 
 from . import ebooks, pbg
 from . import self_update
+from .common import DISC_FOLDER
+from .media_tools import linked
 
 JOURNAL = "rockbox-library-manager-content-journal.json"
 MAX_DEPTH = 12               # apps-ipod/files/file_index.c
@@ -56,7 +58,6 @@ GAMES_RELEASE_API = "https://api.github.com/repos/cyberdeliaAI/podbox-games/rele
 GAMES_DOWNLOAD = "https://github.com/cyberdeliaAI/podbox-games/releases/download/"
 _FAT_BAD = re.compile(r'[\x00-\x1f\x7f:<>*?/|"\\]')
 _FIX_PART = str.maketrans({c: "_" for c in "*/:<>?\\|"} | {'"': "'"})
-DISC_FOLDER = re.compile(r"(?i)(?:cd|disc|disk)[ _-]*\d{1,2}")
 
 Progress = Callable[[str], None]
 
@@ -653,21 +654,35 @@ def _journal_path(device: Path) -> Path:
     return device / ".rockbox" / JOURNAL
 
 
+def _write_json_atomic(path: Path, data: dict) -> None:
+    """Create our own temporary file beside the journal or sync manifest."""
+    if linked(path.parent) or linked(path):
+        raise ContentError("The player state folder and file must not be links.")
+    temporary = path.with_name(f".rlm-{uuid.uuid4().hex}.tmp")
+    fp = temporary.open("x", encoding="utf-8")
+    try:
+        with fp:
+            json.dump(data, fp, ensure_ascii=False, separators=(",", ":"))
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _write_journal(device: Path, data: dict) -> None:
-    path = _journal_path(device)
-    temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("w", encoding="utf-8") as fp:
-        json.dump(data, fp)
-        fp.flush()
-        os.fsync(fp.fileno())
-    os.replace(temporary, path)
+    _write_json_atomic(_journal_path(device), data)
 
 
 def _player_path(device: Path, relative: str) -> Path:
     parts = PurePosixPath(relative).parts
     if not relative.startswith("/") or ".." in parts or len(parts) < 2:
         raise ContentError(f"Unsafe player path: {relative}")
-    path = device.joinpath(*parts[1:])
+    path = device
+    for part in parts[1:]:
+        path /= part
+        if linked(path):
+            raise ContentError(f"Player path contains a link: {relative}")
     if not path.resolve().is_relative_to(device):
         raise ContentError(f"Player path escapes the player: {relative}")
     return path
@@ -718,7 +733,7 @@ def apply_add(plan: AddPlan, backup_root: Path, *, cancel: Optional[threading.Ev
                     if target.exists() or _existing(device, relative) is not None:
                         partial.unlink()
                         raise ContentError(f"{relative} appeared on the player during the copy.")
-                    os.rename(partial, target)
+                    _rename_new(partial, target)
                     copied.append(relative)
                 if _sha256(target) != digest:
                     raise ContentError(f"{relative} could not be verified after renaming.")
@@ -839,6 +854,8 @@ def _write_small(target: Path, data: bytes, device: Optional[Path], *, replace: 
 def recover_add(device: Path) -> int:
     """Remove hidden partial files left by an interrupted copy; complete files stay."""
     path = _journal_path(Path(device))
+    if linked(path.parent) or linked(path):
+        raise ContentError("The player state folder and file must not be links.")
     if not path.exists():
         return 0
     try:

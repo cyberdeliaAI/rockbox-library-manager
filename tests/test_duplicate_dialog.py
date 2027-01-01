@@ -148,11 +148,13 @@ class DuplicateDialogTests(unittest.TestCase):
 
     def test_library_merge_keeps_files_and_resolves_issue(self):
         before = {str(p): digest(p) for p in self.files}
+        self.app.db.set_meta("health_dirty", "1")
         win, buttons = self.open_dialog()
         buttons['Merge in library'].invoke()
         self.root.update()
         self.assertFalse(win.winfo_exists())
         self.assertFalse(self.app.db.health_issues('duplicate_artist'))
+        self.assertEqual(self.app.db.get_meta("health_dirty"), "1")
         self.assertEqual(before, {str(p): digest(p) for p in self.files})
         gui.HealthScanner(self.app.db, self.music, lambda *_: None).scan()
         self.assertFalse(self.app.db.health_issues('duplicate_artist'))

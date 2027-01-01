@@ -9,7 +9,15 @@ from pathlib import Path
 
 def position(value: str) -> int:
     head = str(value or "").split("/", 1)[0].strip()
-    return int(head) if head.isdigit() and len(head) <= 9 else 0
+    return int(head) if len(head) <= 9 and head.isdecimal() else 0
+
+
+def disc_scope(path: Path, values: dict[str, list[str]]) -> tuple[str, int | str] | None:
+    disc = values.get("discnumber", [])
+    if not disc:
+        return "folder", str(path.parent)
+    number = position(disc[0]) if len(disc) == 1 else 0
+    return ("disc", number) if number else None
 
 
 def title_key(value: str) -> str:
@@ -26,13 +34,15 @@ def inspect_tracks(read: dict[Path, dict[str, list[str]]], *, complete: bool) ->
     groups = defaultdict(list)
     disc_states = defaultdict(set)
     for path, values in read.items():
-        disc, album = values.get("discnumber", []), values.get("album", [])
-        if len(disc) > 1 or len(album) > 1 or disc and not position(disc[0]):
+        scope, album = disc_scope(path, values), values.get("album", [])
+        if scope is None or len(album) > 1:
             complete = False
             continue
-        disc_states[path.parent].add(bool(disc))
-        scope = ("disc", position(disc[0])) if disc else ("folder", str(path.parent))
+        disc_states[path.parent].add(scope[0])
         groups[(tuple(album), scope)].append((path, values))
+    # A missing or inconsistent album tag can split a complete sequence into apparent gaps.
+    if len({album for album, _scope in groups}) > 1:
+        complete = False
     issues = []
     for (_album, scope), rows in groups.items():
         matched = defaultdict(list)

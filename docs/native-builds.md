@@ -38,8 +38,9 @@ secret handling and signed test builds.
 Every native archive has a `.sha256` file. Compare it with `Get-FileHash` on
 Windows, `shasum -a 256` on macOS, or `sha256sum` on Linux.
 
-FFmpeg is **not bundled**. Artwork and scanning work without it; audio conversion
-requires a separate FFmpeg installation. Use Settings to select its full path,
+FFmpeg is **not bundled**. Artwork and normal library scans work without it.
+FLAC conversion and **Audio integrity** require a separate FFmpeg installation.
+Use Settings to select its full path,
 especially on macOS where Finder's PATH differs from a terminal's PATH.
 On frozen Linux builds, external FFmpeg and the file manager inherit the
 original system library search path rather than PyInstaller's bundled paths.

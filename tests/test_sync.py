@@ -149,6 +149,80 @@ class SyncTests(unittest.TestCase):
         with self.assertRaisesRegex(sync.SyncError, "not available"):
             self.plan()
 
+    def test_partial_library_and_unreadable_selection_cannot_drive_removals(self):
+        sync.apply_sync(self.plan())
+        self.selection.remove_unselected = True
+        playlist = self.library / "Mix.m3u8"
+        playlist.write_bytes(b"#" * (pl.MAX_PLAYLIST_BYTES + 1))
+        plan = self.plan()
+        self.assertFalse(plan.of("remove"))
+        self.assertTrue(any("Nothing will be removed" in w for w in plan.warnings))
+        playlist.unlink()
+        self.assertFalse(self.plan().of("remove"))
+        shutil.rmtree(self.library / "Band")
+        self.assertFalse(self.plan(sync.Selection(remove_unselected=True)).of("remove"))
+        with patch.object(sync.os, "scandir", side_effect=PermissionError("disconnected")):
+            with self.assertRaisesRegex(sync.SyncError, "disconnected"):
+                sync.library_contents(self.library)
+
+    def test_changed_playlist_stops_sync_before_any_removals(self):
+        sync.apply_sync(self.plan())
+        playlist = self.library / "Mix.m3u8"
+        playlist.write_text("Band/Record/01.flac\n", encoding="utf-8")
+        plan = self.plan(sync.Selection(playlists={"Mix.m3u8"}, remove_unselected=True))
+        self.assertTrue(plan.of("remove"))
+        self.assertTrue(plan.of("update"))
+        before = sync.load_manifest(self.device)
+        playlist.write_text("Band/Record/01.flac\nBand/Record/02.flac\n", encoding="utf-8")
+        with self.assertRaisesRegex(sync.SyncError, "changed after the review"):
+            sync.apply_sync(plan)
+        self.assertTrue((self.device / "Music/Band/Record/02.flac").exists())
+        self.assertEqual(sync.load_manifest(self.device), before)
+        self.assertFalse(sync.pc.interrupted(self.device))
+
+    def test_staged_replacement_needs_room_for_the_entire_new_file(self):
+        sync.apply_sync(self.plan())
+        (self.library / "Band/Record/folder.jpg").write_bytes(b"new cover")
+        plan = self.plan()
+        self.assertEqual(plan.needed, len(b"new cover"))
+        plan.free = sync.pc.FREE_MARGIN + plan.needed - 1
+        self.assertFalse(plan.fits)
+        with self.assertRaisesRegex(sync.SyncError, "do not fit"):
+            sync.apply_sync(plan)
+        self.assertEqual((self.device / "Music/Band/Record/folder.jpg").read_bytes(), b"cover")
+
+    def test_same_size_and_timestamp_player_edits_survive_replacement_and_removal(self):
+        sync.apply_sync(self.plan())
+        target = self.device / "Music/Band/Record/folder.jpg"
+        stamp = target.stat()
+        (self.library / "Band/Record/folder.jpg").write_bytes(b"new cover")
+        plan = self.plan()
+        self.assertEqual(len(plan.of("update")), 1)
+
+        def edit_during_copy(text):
+            if text == "Updating folder.jpg":
+                target.write_bytes(b"other")
+                os.utime(target, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        result = sync.apply_sync(plan, progress=edit_during_copy)
+        self.assertEqual((result.updated, len(result.skipped)), (0, 1))
+        self.assertEqual(target.read_bytes(), b"other")
+        result = sync.apply_sync(self.plan(sync.Selection(remove_unselected=True)))
+        self.assertEqual(result.removed, 4)
+        self.assertEqual(target.read_bytes(), b"other")
+        self.assertFalse(list(target.parent.glob(".rlm-*")))
+
+    def test_source_edit_during_staging_does_not_replace_the_player_copy(self):
+        sync.apply_sync(self.plan())
+        source = self.library / "Band/Record/folder.jpg"
+        source.write_bytes(b"new cover")
+        plan = self.plan()
+        with self.assertRaisesRegex(sync.SyncError, "changed after the review"):
+            sync.apply_sync(plan, progress=lambda _: source.write_bytes(b"different unreviewed cover"))
+        target = self.device / "Music/Band/Record/folder.jpg"
+        self.assertEqual(target.read_bytes(), b"cover")
+        self.assertFalse(list(target.parent.glob(".rlm-*")))
+
     def test_interrupted_syncs_keep_track_of_completed_copies(self):
         plan = self.plan()
         cancel = threading.Event()
@@ -161,6 +235,8 @@ class SyncTests(unittest.TestCase):
 
         result = sync.apply_sync(plan, cancel=cancel, progress=progress)
         self.assertTrue(result.cancelled)
+        self.assertIsNone(sync.remembered(self.device)[2])
+        self.assertEqual(sync.remembered_state(self.device)[3]["status"], "cancelled")
         self.assertEqual(len(sync.load_manifest(self.device)["files"]), result.added)
         log = self.device / ".rockbox" / sync.SYNC_LOG
         log.write_text(json.dumps({"op": "set", "path": "/Music/x.flac", "record": {"kind": "track"}}) + "\n{cut",
@@ -172,6 +248,87 @@ class SyncTests(unittest.TestCase):
         (self.device / ".rockbox" / sync.MANIFEST).write_text("{broken", encoding="utf-8")
         with self.assertRaisesRegex(sync.SyncError, "cannot be read"):
             self.plan()
+
+    def test_only_a_completed_sync_changes_the_last_success_time(self):
+        with patch.object(sync.time, "time", return_value=12345):
+            sync.apply_sync(self.plan())
+        selection = sync.Selection(everything=True)
+        cancelled = threading.Event()
+        cancelled.set()
+        self.assertTrue(sync.apply_sync(self.plan(selection), cancel=cancelled).cancelled)
+        self.assertEqual(sync.remembered(self.device)[2], 12345)
+        with patch.object(sync.pc, "_copy_verified", side_effect=OSError("disk full")), \
+                self.assertRaisesRegex(OSError, "disk full"):
+            sync.apply_sync(self.plan(selection))
+        _, _, last, attempt = sync.remembered_state(self.device)
+        self.assertEqual((last, attempt["status"]), (12345, "failed"))
+        sync.apply_sync(self.plan(selection))
+        _, _, last, attempt = sync.remembered_state(self.device)
+        self.assertGreater(last, 12345)
+        self.assertEqual(attempt, {"status": "completed", "time": last})
+
+    def test_review_export_uses_only_the_plan_and_never_overwrites_or_writes_to_player(self):
+        plan = self.plan()
+        path = self.base / "Review.json"
+        with self.assertRaisesRegex(sync.SyncError, "outside the player"):
+            sync.export_plan(plan, self.device / "Review.json")
+        (self.library / "Mix.m3u8").unlink()
+        sync.export_plan(plan, path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data["selection"], plan.selection.to_json())
+        self.assertEqual(data["warnings"], plan.warnings)
+        self.assertEqual([a["player"] for a in data["actions"]], [a.player for a in plan.actions])
+        self.assertEqual(data["actions"][-1]["playlist"].encode("utf-8"), plan.actions[-1].payload)
+        if os.name == "posix":
+            self.assertFalse(path.stat().st_mode & 0o077)
+        with self.assertRaisesRegex(sync.SyncError, "existing file"):
+            sync.export_plan(plan, path)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")), data)
+
+    def test_invalid_saved_selection_cannot_turn_on_removals(self):
+        manifest = self.device / ".rockbox" / sync.MANIFEST
+        data = {"schema": 1, "files": {}, "selection": {"remove_unselected": "false"}, "last_sync": "bad"}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(sync.remembered(self.device), (None, sync.Selection(), None))
+        data["selection"] = {"remove_unselected": True, "albums": None}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(sync.remembered(self.device), (None, sync.Selection(), None))
+
+    def test_sync_refuses_destinations_outside_its_content_folders(self):
+        sync.apply_sync(self.plan())
+        manifest = self.device / ".rockbox" / sync.MANIFEST
+        data = sync.load_manifest(self.device)
+        data["albums"]["Band/Record"]["target"] = "/.rockbox/library"
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(sync.SyncError, "invalid player path"):
+            self.plan()
+        data["files"]["/Games/Other.pbg"] = {}
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(sync.SyncError, "invalid player path"):
+            sync.load_manifest(self.device)
+
+    def test_linked_state_files_are_refused(self):
+        destination = self.base / "other.log"
+        destination.write_bytes(b"untouched")
+        try:
+            (self.device / ".rockbox" / sync.SYNC_LOG).symlink_to(destination)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        with self.assertRaisesRegex(sync.SyncError, "links"):
+            self.plan()
+        self.assertEqual(destination.read_bytes(), b"untouched")
+
+    def test_playlist_edited_during_review_cannot_supply_a_stale_plan(self):
+        real_read = pl.read_local
+
+        def changed(path):
+            result = real_read(path)
+            path.write_bytes(b"")
+            return result
+
+        with patch.object(pl, "read_local", side_effect=changed):
+            with self.assertRaisesRegex(sync.SyncError, "during review"):
+                self.plan()
 
     def test_decomposed_unicode_names_on_the_player_are_never_overwritten(self):
         import unicodedata
@@ -271,6 +428,94 @@ class MergeAndConvertTests(unittest.TestCase):
         self.assertEqual(sync.merge_entries(base, ["/y", "/a", "/b", "/c"], ["/a", "/c"]), ["/y", "/a", "/c"])
         self.assertEqual(sync.merge_entries(base, ["/A", "/b"], ["/a", "/b", "/c", "/d"]), ["/a", "/b", "/d"])
 
+    def test_occurrences_preserve_repeated_additions_and_remove_only_one_copy(self):
+        self.assertEqual(sync.merge_entries(["A", "A", "B"], ["a", "B"], ["A", "A", "B", "C"]), ["A", "B", "C"])
+        self.assertEqual(sync.merge_entries(["A", "B"], ["X", "A", "A", "Y", "Y", "B"], ["B", "A", "C"]),
+                         ["X", "B", "A", "A", "Y", "Y", "C"])
+        self.assertEqual(sync.merge_entries(["A"], ["A", "A"], ["a", "a", "a"]), ["a", "a", "a"])
+        self.assertEqual(sync.merge_entries(["é", "e\u0301"], ["É"], ["é", "é", "B"]), ["é", "B"])
+
+    def repeated_plan(self):
+        self.local = self.library / "Mix.m3u8"
+        self.player = self.device / "Playlists/Mix.m3u8"
+        self.a, self.b, self.c = "Band/Record/01.flac", "Band/Record/02.flac", "Other/Second/01.flac"
+        self.local.write_text(f"{self.a}\n{self.a}\n{self.b}\n", encoding="utf-8")
+        sync.apply_sync(self.plan())
+        self.assertEqual(self.lines(), ["/Music/" + p for p in (self.a, self.a, self.b)])
+        self.player.write_bytes(f"#EXTM3U\n/Music/{self.a}\n/Music/{self.b}\n".encode())
+        self.local.write_text(f"{self.a}\n{self.a}\n{self.b}\n{self.c}\n", encoding="utf-8")
+        return self.plan()
+
+    def test_repeated_merge_requires_explicit_review_and_verified_backup(self):
+        plan = self.repeated_plan()
+        action, = plan.of("choose")
+        before = self.player.read_bytes()
+        with self.assertRaisesRegex(sync.SyncError, "Choose"):
+            sync.apply_sync(plan, backups=self.base / "Backup")
+        self.assertFalse((self.device / "Music" / self.c).exists())
+        self.assertFalse(sync.pc.interrupted(self.device))
+        plan.choose_playlist(action, "merged")
+        expected = ["/Music/" + p for p in (self.a, self.b, self.c)]
+        self.assertEqual(action.entries, expected)
+        self.assertTrue(plan.fits)
+        with self.assertRaisesRegex(sync.SyncError, "backup"):
+            sync.apply_sync(plan)
+        export = self.base / "review.json"
+        sync.export_plan(plan, export)
+        data = json.loads(export.read_text(encoding="utf-8"))["actions"][-1]
+        self.assertEqual((data["choice"], data["merged_entries"]), ("merged", expected))
+        result = sync.apply_sync(plan, backups=self.base / "Backup")
+        self.assertEqual((result.backup / "Playlists/Mix.m3u8").read_bytes(), before)
+        self.assertEqual(self.lines(), expected)
+        self.assertFalse(self.plan().changes)
+        self.local.write_text(f"{self.a}\n{self.a}\n{self.b}\n", encoding="utf-8")
+        self.assertTrue(self.plan().of("choose"), "a previous merge still differs from the computer base")
+
+    def test_can_keep_player_bytes_without_claiming_them_or_rewriting(self):
+        plan = self.repeated_plan()
+        before = self.player.read_bytes()
+        action, = plan.of("choose")
+        plan.choose_playlist(action, "player")
+        self.assertEqual(action.kind, "rebase")
+        self.assertIsNone(sync.apply_sync(plan).backup)
+        self.assertEqual(self.player.read_bytes(), before)
+        self.assertFalse(self.plan().changes)
+        self.assertNotIn(action.player, [a.player for a in self.plan(sync.Selection(remove_unselected=True)).of("remove")])
+
+    def test_retained_player_entry_is_not_removed_on_this_or_the_next_review(self):
+        self.repeated_plan()
+        self.local.write_text(f"{self.b}\n{self.c}\n", encoding="utf-8")
+        plan = self.plan(sync.Selection(albums={"Other/Second"}, playlists={"Mix.m3u8"}, remove_unselected=True))
+        retained = "/Music/" + self.a
+        self.assertIn(retained, [a.player for a in plan.of("remove")])
+        plan.choose_playlist(plan.of("choose")[0], "player")
+        self.assertNotIn(retained, [a.player for a in plan.of("remove")])
+        sync.apply_sync(plan)
+        next_plan = self.plan(sync.Selection(playlists={"Mix.m3u8"}, remove_unselected=True))
+        self.assertNotIn(retained, [a.player for a in next_plan.of("remove")])
+        self.assertTrue(next_plan.of("remove"))
+        self.player.write_bytes(self.player.read_bytes() + b"#edit\n")
+        with self.assertRaisesRegex(sync.SyncError, "changed after"):
+            sync.apply_sync(next_plan)
+
+    def test_can_choose_computer_order_and_recheck_the_player_before_copying(self):
+        plan = self.repeated_plan()
+        plan.choose_playlist(plan.of("choose")[0], "computer")
+        self.player.write_bytes(self.player.read_bytes() + b"#another edit\n")
+        with self.assertRaisesRegex(sync.SyncError, "changed after"):
+            sync.apply_sync(plan, backups=self.base / "Backup")
+        self.assertFalse((self.device / "Music" / self.c).exists())
+        plan = self.plan()
+        plan.choose_playlist(plan.of("choose")[0], "computer")
+        result = sync.apply_sync(plan, backups=self.base / "Backup")
+        self.assertEqual(result.merged, 1)
+        self.assertEqual(self.lines(), ["/Music/" + p for p in (self.a, self.a, self.b, self.c)])
+        self.local.write_text(f"{self.c}\n{self.a}\n{self.a}\n", encoding="utf-8")
+        plan = self.plan()
+        self.assertFalse(plan.of("choose"), "a computer-only edit is unambiguous")
+        sync.apply_sync(plan)
+        self.assertEqual(self.lines(), ["/Music/" + p for p in (self.c, self.a, self.a)])
+
     def test_a_playlist_changed_on_both_sides_is_merged_after_a_backup(self):
         sync.apply_sync(self.plan())
         self.assertEqual(self.lines(), ["/Music/Band/Record/02.flac", "/Music/Other/Second/01.flac"])
@@ -287,6 +532,8 @@ class MergeAndConvertTests(unittest.TestCase):
         self.assertIn("1 to merge", plan.summary())
         with self.assertRaisesRegex(sync.SyncError, "backup"):
             sync.apply_sync(plan)
+        with self.assertRaisesRegex(sync.SyncError, "outside the player"):
+            sync.apply_sync(plan, backups=self.device / "Backups")
         backups = self.base / "Backups"
         result = sync.apply_sync(self.plan(), backups=backups)
         self.assertEqual(result.merged, 1)
@@ -385,10 +632,15 @@ class MergeAndConvertTests(unittest.TestCase):
             self.assertEqual(present.kind, "present", "an identical original is recognised with conversion on")
             result = sync.apply_sync(plan)
         self.assertEqual(len(result.skipped), 2, "02.flac and Other/Second/01.flac failed to convert")
+        self.assertEqual(sync.remembered_state(self.device)[3]["status"], "partial")
+        self.assertIsNone(sync.remembered(self.device)[2])
         self.assertIn("could not be converted and was not copied", result.skipped[0])
         self.assertTrue((self.device / "Playlists/Mix.m3u8").is_file(), "the rest of the sync went on")
+        self.assertEqual(self.lines(), [], "failed additions must not leave broken playlist entries")
         self.assertFalse((self.device / "Music/Band/Record/02.flac").exists())
         self.assertFalse(any(p.name.startswith(".rlm-") for p in (self.device / "Music/Band/Record").iterdir()))
+        sync.apply_sync(self.plan())
+        self.assertEqual(self.lines(), ["/Music/Band/Record/02.flac", "/Music/Other/Second/01.flac"])
 
 
 if __name__ == "__main__":

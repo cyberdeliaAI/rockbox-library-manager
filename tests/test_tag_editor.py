@@ -95,6 +95,21 @@ class TagEditorTests(unittest.TestCase):
         self.assertEqual(self.genres(), [["Rock"], ["Rock"], ["Rock"]])
         self.assertEqual(self.files[1].stat().st_mtime_ns, untouched)
 
+    def test_only_reviewed_changes_are_written_and_conflicting_tracks_are_skipped(self):
+        self.dialog.use_suggestion("genre", "Rock", "MusicBrainz")
+        self.dialog.use_suggestion("date", "1999", "Deezer")
+        for path in self.files[:2]:
+            audio = FLAC(path)
+            audio["genre"] = ["Folk"]
+            audio.save()
+        with patch.object(tag_editor, "ask_review", return_value=True):
+            self.dialog.save_btn.invoke()
+        self.pump(lambda: self.dialog._alive() and self.dialog.save_btn.instate(["!disabled"]))
+        self.assertIn("1 failed", self.dialog.status.cget("text"))
+        # The first track conflicts. The second had no genre change in the review.
+        self.assertEqual(self.genres(), [["Folk"], ["Folk"], ["Rock"]])
+        self.assertEqual([FLAC(p)["date"] for p in self.files], [["1985"], ["1999"], ["1999"]])
+
     def test_unreadable_year_is_refused_and_back_keeps_files(self):
         before = [p.read_bytes() for p in self.files]
         self.dialog.change_vars["date"].set(True)
@@ -117,6 +132,15 @@ class TagEditorTests(unittest.TestCase):
             self.dialog.save_btn.invoke()
         review.assert_not_called()
         self.assertIn("Nothing to save", self.dialog.status.cget("text"))
+
+    def test_identical_repeated_values_do_not_prompt_a_database_repair(self):
+        self.dialog.win.destroy()
+        audio = FLAC(self.files[0])
+        audio["date"] = ["1985", "1985"]
+        audio.save()
+        self.dialog = self.open()
+        self.assertEqual(self.dialog.hints["date"].cget("text"), "current value")
+        self.assertEqual(self.dialog.file_values[self.files[0]]["date"], ["1985", "1985"])
 
     def test_online_suggestions_fill_the_form(self):
         def album(lookup, name, artist, title, details=True):
