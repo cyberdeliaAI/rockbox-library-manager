@@ -37,6 +37,18 @@ class FolderSafetyTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(all((self.root / name).is_dir() for name in self.names))
 
+    def test_optional_retag_skips_already_correct_tracks(self):
+        from test_tags_health import track
+        from rockbox_manager import tags
+        same = track(self.target, "same.flac", albumartist=self.names[0])
+        track(self.root / self.names[1], "different.flac", albumartist=self.names[1])
+        before = same.stat().st_mtime_ns
+        result = folders.consolidate_artist_folders(self.root, self.rows, self.names[0], retag_albumartist=True)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["tag_changed"], 1)
+        self.assertEqual(same.stat().st_mtime_ns, before)
+        self.assertEqual(tags.read_values(self.target / "different.flac")["albumartist"], [self.names[0]])
+
     def test_conflicting_albums_in_two_sources_are_not_nested(self):
         for name in self.names[1:]:
             album = self.root / name / "Album"

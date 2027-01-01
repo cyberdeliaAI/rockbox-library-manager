@@ -2,7 +2,7 @@
 """Reading, planning and writing album tags, without any user interface.
 
 Rockbox's database keeps one value per tag and track, and the direct database
-update refuses files with several values for artist, album artist, album, genre
+update refuses files with several distinct values for artist, album artist, album, genre
 or date. These helpers therefore always see every value a file has, and an edit
 always writes exactly one value (or removes the tag).
 """
@@ -138,26 +138,32 @@ def review_lines(plans: list[TrackPlan]) -> list[str]:
     return lines
 
 
-def write_edits(path: Path, edits: dict[str, tuple[str, str]]) -> bool:
+def write_edits(path: Path, edits: dict[str, tuple[str, str]], *,
+                expected: dict[str, list[str]] | None = None) -> bool:
     """Apply ``edits`` to one file; returns False when it already had these values.
 
-    The file is read again first, so a value changed elsewhere since the editor
-    loaded is respected, and an unchanged file is not rewritten (on an iPod that
-    saves a write and keeps its timestamp).
+    When saving a review, refuse the whole track if a field to be written
+    no longer has the reviewed value. Preserve unrelated edits.
     """
     from mutagen import File as MutagenFile
 
+    if path.is_symlink():
+        raise TagError("Cannot edit tags through a symbolic link.")
     audio = MutagenFile(str(path), easy=True)
     if audio is None:
         raise TagError("unsupported metadata")
     changed = False
     for key, (mode, value) in edits.items():
-        current = [str(v) for v in (audio.get(key) or [])]
+        current = [str(v).strip() for v in (audio.get(key) or []) if str(v).strip()]
+        if current == ([] if mode == "clear" else [value]):
+            continue
+        if expected is not None and current != expected.get(key, []):
+            raise TagError(f"{LABELS.get(key, key)} changed since review. Reopen the album and review again.")
         if mode == "clear":
             if key in audio:
                 del audio[key]
                 changed = True
-        elif current != [value]:
+        else:
             audio[key] = [value]
             changed = True
     if changed:

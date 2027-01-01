@@ -1589,7 +1589,8 @@ class ArtworkApp:
         backup_row.pack(fill="x")
         FieldEntry(backup_row, self.F, self.media_backup_path_var, width=28).pack(side="left", fill="x", expand=True)
         ttk.Button(backup_row, text="Browse…", style="Small.TButton", command=self.choose_media_backup_folder).pack(side="left", padx=(7, 0))
-        self._field_label(media_card, "FFmpeg executable", "Optional for scans and artwork; required for FLAC conversion. Leave blank to use PATH.")
+        self._field_label(media_card, "FFmpeg executable", "Required for FLAC conversion and Audio integrity. "
+                          "Leave blank to use PATH.")
         ffmpeg_row = tk.Frame(media_card, bg=C["panel"])
         ffmpeg_row.pack(fill="x")
         FieldEntry(ffmpeg_row, self.F, self.ffmpeg_path_var, width=28, placeholder="ffmpeg.exe / ffmpeg").pack(side="left", fill="x", expand=True)
@@ -1982,13 +1983,12 @@ class ArtworkApp:
                                             item, str(row["details"])))
         dirty = self.db.get_meta("health_dirty", "0") == "1"
         stale = " · re-check recommended" if dirty and last else ""
-        if counts.get("all", 0):
-            self.health_subtitle.configure(
-                text=f"{counts['all']} issue" + ("" if counts['all'] == 1 else "s") +
-                     f" found · analyzed {humanize_age(last)}{stale}"
-            )
-        elif last:
-            self.health_subtitle.configure(text=f"No issues found · analyzed {humanize_age(last)}{stale}")
+        if last:
+            coverage = self.db.get_meta("health_coverage")
+            count = counts.get("all", 0)
+            summary = f"{count} issue" + ("" if count == 1 else "s")
+            subtitle = " · ".join(filter(None, (summary, coverage, humanize_age(last))))
+            self.health_subtitle.configure(text=subtitle + stale)
         else:
             self.health_subtitle.configure(text="Analyze tags and artist identities without changing files.")
         self.selected_health_issue_id = None
@@ -2019,7 +2019,7 @@ class ArtworkApp:
         self.health_detail_text.configure(text=str(issue["details"]))
         if issue["relative_path"]:
             self.health_open_btn.state(["!disabled"])
-        if issue["album"] and issue["relative_path"]:
+        if issue["album"] and issue["relative_path"] and issue["issue_type"] != "incomplete_listing":
             self.health_tag_btn.state(["!disabled"])
         if str(issue["issue_type"]) == "duplicate_artist":
             self.health_merge_btn.state(["!disabled"])
@@ -2056,7 +2056,7 @@ class ArtworkApp:
 
     def open_health_folder(self) -> None:
         issue = self._selected_health_issue()
-        root = self._valid_music_root(silent=True)
+        root = self._indexed_music_root()
         if not issue or not root or not issue["relative_path"]:
             return
         path = root / Path(str(issue["relative_path"]))
@@ -2065,8 +2065,9 @@ class ArtworkApp:
 
     def edit_health_tags(self) -> None:
         issue = self._selected_health_issue()
-        root = self._valid_music_root(silent=True)
-        if not issue or not root or not issue["album"] or not issue["relative_path"]:
+        root = self._indexed_music_root()
+        if (not issue or not root or not issue["album"] or not issue["relative_path"]
+                or issue["issue_type"] == "incomplete_listing"):
             return
         folder = root / Path(str(issue["relative_path"]))
         if folder.is_dir():
@@ -2074,7 +2075,7 @@ class ArtworkApp:
 
     def choose_duplicate_display_name(self) -> None:
         issue = self._selected_health_issue()
-        if not issue or str(issue["issue_type"]) != "duplicate_artist":
+        if not issue or str(issue["issue_type"]) != "duplicate_artist" or not self._indexed_music_root():
             return
         try:
             data = json.loads(str(issue["data_json"]) or "{}")
@@ -2132,8 +2133,7 @@ class ArtworkApp:
         buttons = tk.Frame(frame, bg=C["panel"])
         buttons.pack(fill="x", pady=(16, 0))
 
-        def refresh_after_identity_change(*, health_dirty: bool = False) -> None:
-            self.db.set_meta("health_dirty", "1" if health_dirty else "0")
+        def refresh_after_identity_change() -> None:
             win.destroy()
             self.reload_gallery(reset_scroll=False)
             self.refresh_counts()
@@ -2149,13 +2149,13 @@ class ArtworkApp:
             # future Health scans also suppress groups whose aliases all map to the
             # same explicit canonical identity.
             self.db.delete_health_issue(int(issue["id"]))
-            refresh_after_identity_change(health_dirty=False)
+            refresh_after_identity_change()
             self.toast.show(f"Merged in the library as {canonical}", "ok")
 
         def keep_separate() -> None:
             self.db.set_artist_auto_merge(aliases, False)
             self.db.delete_health_issue(int(issue["id"]))
-            refresh_after_identity_change(health_dirty=False)
+            refresh_after_identity_change()
             self.toast.show("These artist folders will stay separate in the library.", "ok")
 
         def finish_disk_merge(result: dict[str, Any], canonical: str) -> None:
@@ -4292,6 +4292,8 @@ class ArtworkApp:
             text = (f"Scan complete: {shown['artists']} artists, {shown['albums']} albums, "
                     f"{shown['missing']} missing")
             self.db.set_meta("health_dirty", "1")
+            if self.view == "health":
+                self.refresh_health_view()
         self._end_busy(text)
         self.log_app(text)
         self.refresh_counts()
@@ -4308,6 +4310,7 @@ class ArtworkApp:
             text = "Health analysis cancelled. Previous results were kept."
         else:
             text = f"Health analysis complete: {result.get('all', 0)} issue" + ("" if result.get('all', 0) == 1 else "s")
+            text += f" · {self.db.get_meta('health_coverage')}"
         self._end_busy(text)
         self.log_app(text)
         self.refresh_counts()

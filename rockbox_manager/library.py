@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import artwork_engine as engine
-from .common import EXCLUDED_DIRS
+from .common import DISC_FOLDER, EXCLUDED_DIRS
 
 DEFAULT_PAGE_SIZE = 30
 
@@ -31,13 +31,25 @@ def image_file_signature(path: Path) -> tuple[int, int]:
         return 0, 0
 
 
-def contains_audio_immediate(folder: Path) -> bool:
-    """Fast check: inspect directory entries only, never parse tags."""
+def contains_audio_immediate(folder: Path, *, include_discs: bool = False,
+                             cancel: Optional[threading.Event] = None) -> bool:
+    """Check directory entries only. Albums may also have one level of numbered disc folders."""
+    discs = []
     with os.scandir(folder) as it:
         for entry in it:
+            if cancel and cancel.is_set():
+                return False
             if entry.is_file(follow_symlinks=False):
                 if Path(entry.name).suffix.casefold() in engine.AUDIO_EXTS:
                     return True
+            elif include_discs and DISC_FOLDER.fullmatch(entry.name) and entry.is_dir(follow_symlinks=False):
+                if os.name != "nt" or not entry.stat(follow_symlinks=False).st_reparse_tag:
+                    discs.append(Path(entry.path))
+    for disc in discs:
+        if cancel and cancel.is_set():
+            return False
+        if contains_audio_immediate(disc, cancel=cancel):
+            return True
     return False
 
 
@@ -290,6 +302,12 @@ class LibraryDB:
     def commit_scan(self, items: list[dict[str, Any]], scan_id: int, root: Path, output_name: str) -> None:
         """Publish a fully read scan atomically; failures leave the old index/root intact."""
         with self.lock, self.conn:
+            if self.get_meta("music_root") != str(root):
+                # Health actions use relative paths. Retire the old report only
+                # when the replacement index commits successfully.
+                self.conn.execute("DELETE FROM health_issues")
+                self.conn.execute("DELETE FROM meta WHERE key IN "
+                                  "('last_health_scan', 'health_coverage', 'health_dirty')")
             # Windows wall-clock resolution can give consecutive scans the
             # same timestamp. Never reuse a marker already present in the index.
             previous = self.conn.execute("SELECT COALESCE(MAX(last_seen_scan), 0) FROM items").fetchone()[0]
@@ -379,7 +397,7 @@ class LibraryDB:
         names = [str(r["artist"]) for r in rows]
         return {name: display for name, (_key, display) in self._artist_resolution(names).items()}
 
-    def replace_health_issues(self, issues: list[dict[str, Any]], scan_id: int) -> None:
+    def replace_health_issues(self, issues: list[dict[str, Any]], scan_id: int, *, coverage: str = "") -> None:
         with self.lock, self.conn:
             self.conn.execute("DELETE FROM health_issues")
             self.conn.executemany(
@@ -389,7 +407,10 @@ class LibraryDB:
                   i.get("album", ""), i.get("relative_path", ""), i.get("details", ""),
                   json.dumps(i.get("data", {}), ensure_ascii=False), scan_id) for i in issues],
             )
-            self.set_meta("last_health_scan", str(int(time.time())))
+            self.conn.executemany("INSERT INTO meta(key, value) VALUES(?, ?) "
+                                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                                  [("last_health_scan", str(int(time.time()))), ("health_coverage", coverage),
+                                   ("health_dirty", "0")])
 
     def health_counts(self) -> dict[str, int]:
         out = {"all": 0}
@@ -743,9 +764,15 @@ class FastLibraryScanner:
             self.progress(index, total_dirs, artist_dir.name)
             try:
                 album_dirs = immediate_subdirs(artist_dir)
-                usable_albums = [d for d in album_dirs if contains_audio_immediate(d)]
-                has_direct_artist_audio = contains_audio_immediate(artist_dir)
-                if not usable_albums and not has_direct_artist_audio:
+                usable_albums = []
+                for folder in album_dirs:
+                    if self.cancel.is_set():
+                        break
+                    if contains_audio_immediate(folder, include_discs=True, cancel=self.cancel):
+                        usable_albums.append(folder)
+                if self.cancel.is_set():
+                    break
+                if not usable_albums and not contains_audio_immediate(artist_dir, cancel=self.cancel):
                     continue
 
                 rel_artist = artist_dir.relative_to(self.root).as_posix()

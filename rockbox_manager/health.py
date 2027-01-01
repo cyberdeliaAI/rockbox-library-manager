@@ -18,7 +18,7 @@ from typing import Any, Callable, Optional
 from . import artwork_engine as engine
 from . import tags
 from .library import LibraryDB, LibraryItem, artist_identity_key, choose_display_name
-from .track_checks import inspect_tracks
+from .track_checks import disc_scope, inspect_tracks, position as track_number
 from .album_details import album_files
 
 ISSUE_LABELS = {
@@ -26,6 +26,7 @@ ISSUE_LABELS = {
     "tag_mismatch": "Tag mismatch",
     "inconsistent_album": "Inconsistent album",
     "missing_tags": "Missing tags",
+    "incomplete_listing": "Incomplete scan",
     "multiple_values": "Several values",
     "unreadable_year": "Unreadable year",
     "combined_genre": "Combined genre",
@@ -48,7 +49,7 @@ FILTERS = [
 ]
 CATEGORIES = {
     "duplicate_artist": ("duplicate_artist",),
-    "tags": ("tag_mismatch", "inconsistent_album", "missing_tags"),
+    "tags": ("tag_mismatch", "inconsistent_album", "missing_tags", "incomplete_listing"),
     "database": ("multiple_values", "unreadable_year"),   # these stop the direct database update
     "genres": ("combined_genre", "genre_spelling"),
     "missing": ("missing_year", "missing_genre", "track_numbers", "duplicate_track", "track_gaps"),
@@ -59,12 +60,6 @@ DATABASE_FIELDS = ("artist", "albumartist", "album", "genre", "date")
 def first(values: dict[str, list[str]], key: str) -> str:
     found = values.get(key) or []
     return found[0] if found else ""
-
-
-def track_number(value: str) -> int:
-    """'3', '03' or '3/12' -> 3; anything else -> 0."""
-    head = str(value or "").split("/", 1)[0].strip()
-    return int(head) if head.isdigit() else 0
 
 
 class HealthScanner:
@@ -79,7 +74,7 @@ class HealthScanner:
     def __init__(self, db: LibraryDB, root: Path, progress: Callable[[int, int, str], None],
                  cancel: Optional[threading.Event] = None, *, thorough: bool = False) -> None:
         self.db = db
-        self.root = root
+        self.root = root.resolve()
         self.progress = progress
         self.cancel = cancel or threading.Event()
         self.thorough = thorough
@@ -100,31 +95,40 @@ class HealthScanner:
         album_items = self.db.physical_items("album")
         genre_albums: dict[str, dict[str, list[LibraryItem]]] = defaultdict(lambda: defaultdict(list))
         total = len(album_items)
+        found = checked = 0
         for index, item in enumerate(album_items, start=1):
             if self.cancel.is_set():
                 return {"cancelled": 1, "issues": len(issues)}
             album_dir = self.root / Path(item.relative_path)
             self.progress(index, total, f"{item.artist} - {item.album}")
 
-            # One recursive walk per album, then sample from that list. This keeps
-            # multi-disc files usable without discovering CD1/CD2 as extra albums.
-            files = list(engine.iter_audio_files(album_dir))
+            files, errors = album_files(album_dir, self.cancel)
+            files.sort(key=lambda p: str(p).casefold())
+            found += len(files)
             samples = files if self.thorough else self._sample_files(files, 3)
-            if not samples:
-                continue
             read: dict[Path, dict[str, list[str]]] = {}
             unreadable: list[str] = []
             for path in samples:
+                if self.cancel.is_set():
+                    return {"cancelled": 1, "issues": len(issues)}
                 try:
                     read[path] = tags.read_values(path)
                 except Exception as exc:
                     unreadable.append(f"{path.name}: {exc}")
-            album_issues = self._album_issues(item, samples, read, unreadable)
+            checked += len(read)
+            album_issues = self._album_issues(item, samples, read, unreadable) if samples else []
             # Gaps need the entire album, never infer them from three samples.
-            complete = len(read) == len(files) and not unreadable
+            complete = bool(files) and len(read) == len(files) and not errors
             if complete:
-                listed, listing_errors = album_files(album_dir, self.cancel)
-                complete = not listing_errors and set(listed) == {p.resolve() for p in files} and not self.cancel.is_set()
+                listed, errors = album_files(album_dir, self.cancel)
+                if set(listed) != set(files):
+                    errors.append("The files changed during the scan.")
+                complete = not errors and not self.cancel.is_set()
+            if errors or not files:
+                reason = errors[0] if errors else "No supported tracks remain in the indexed album."
+                album_issues.append({"artist": item.artist, "album": item.album, "relative_path": item.relative_path,
+                                     "issue_type": "incomplete_listing", "severity": "warn",
+                                     "details": f"{reason} Check the folder and rescan the library."})
             for issue in inspect_tracks(read, complete=complete):
                 album_issues.append({"artist": item.artist, "album": item.album,
                                      "relative_path": item.relative_path, "issue_type": issue["type"],
@@ -140,8 +144,8 @@ class HealthScanner:
 
         if self.cancel.is_set():
             return {"cancelled": 1, "issues": len(issues)}
-        self.db.replace_health_issues(issues, scan_id)
-        self.db.set_meta("health_dirty", "0")
+        coverage = f"{checked} of {found} tracks read" if found else "No indexed tracks read"
+        self.db.replace_health_issues(issues, scan_id, coverage=coverage)
         counts = self.db.health_counts()
         counts["cancelled"] = 0
         return counts
@@ -204,14 +208,14 @@ class HealthScanner:
         examples: dict[str, list[str]] = {}
         for values in read.values():
             for key in DATABASE_FIELDS:
-                if len(values.get(key, [])) > 1:
+                if len(set(values.get(key, []))) > 1:
                     several[key] += 1
                     examples.setdefault(key, values[key])
         if several:
             parts = [f"{tags.LABELS.get(k, k).lower()} {tags.show(examples[k])} on {n} track" + ("" if n == 1 else "s")
                      for k, n in several.items()]
             add("multiple_values", "bad", "Several values in one tag: " + "; ".join(parts) +
-                ". Rockbox keeps one; Settings > Rockbox database refuses these files until each has one value.",
+                ". Player → Rockbox database… requires one distinct value per tag.",
                 fields=sorted(several))
         bad_years = sorted({first(v, "date") for v in read.values()
                             if first(v, "date") and not tags.database_can_read_year(first(v, "date"))})
@@ -246,7 +250,7 @@ class HealthScanner:
         else:
             self._folder_mismatch(item, albums, aas, tracks, add)
 
-        self._missing_info(tracks, checked, add)
+        self._missing_info(read, checked, add)
         return issues
 
     @staticmethod
@@ -271,7 +275,8 @@ class HealthScanner:
                 artist_score=artist_score, album_score=album_score)
 
     @staticmethod
-    def _missing_info(tracks: list[dict[str, list[str]]], checked: str, add: Callable[..., None]) -> None:
+    def _missing_info(read: dict[Path, dict[str, list[str]]], checked: str, add: Callable[..., None]) -> None:
+        tracks = read.values()
         count = len(tracks)
 
         def without(key: str) -> int:
@@ -292,13 +297,12 @@ class HealthScanner:
                       " Set a genre name or clear the empty genre tag.")
             add("combined_genre", "warn", "Combined genre text " + ", ".join(f"“{g}”" for g in combined) +
                 " is listed by Rockbox as a genre of its own." + advice, genres=combined)
-        numbers = [track_number(first(v, "tracknumber")) for v in tracks]
+        numbers = [track_number(first(v, "tracknumber")) if len(v.get("tracknumber", [])) == 1 else 0 for v in tracks]
         problems = []
         if any(n == 0 for n in numbers):
             problems.append(f"no track number on {amount(sum(1 for n in numbers if n == 0))}")
-        pairs = Counter((first(v, "discnumber").split("/", 1)[0].strip() or "1", n)
-                        for v, n in zip(tracks, numbers) if n)
-        duplicates = sorted(n for (_disc, n), c in pairs.items() if c > 1)
+        pairs = Counter((disc_scope(path, values), n) for (path, values), n in zip(read.items(), numbers) if n)
+        duplicates = sorted({n for (scope, n), c in pairs.items() if scope is not None and c > 1})
         if duplicates:
             problems.append("track number used twice: " + ", ".join(str(n) for n in duplicates))
         if problems:

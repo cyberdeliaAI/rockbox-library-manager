@@ -30,8 +30,9 @@ with Reload details if another operation is busy. Closing cancels pending reads.
 - **Possibly incomplete album:** numbered positions below the highest known
   track are absent. An intentional selection or partial album can produce this
   diagnostic; it is not proof that files were lost. Ambiguous or missing numbering
-  prevents this inference. A complete readable listing is required: gaps are never
-  inferred from a three-track sample or directory/metadata read failures.
+  prevents this inference. Differing album names can also split a sequence and
+  suppress gap warnings. Health needs a complete, readable listing and skips
+  gap checks after directory or metadata read failures.
 
 Enable **Check every track (slower)** for gap checks across larger albums. Albums
 small enough to fit entirely in the default sample can also be checked completely.

@@ -7,7 +7,10 @@ on the user's computer. The source installation remains available.
 ## Downloads and platform coverage
 
 - `rockbox-library-manager-vVERSION-windows-x64.zip`: extract the whole folder
-  and double-click `Rockbox Library Manager.exe`.
+  and double-click `Rockbox Library Manager.exe`. Next to it,
+  `rockbox-library-manager.exe` (with Windows' plain program icon) is the
+  [command line](#command-line); double-clicked, it opens the application too,
+  without leaving a console window open.
 - `rockbox-library-manager-vVERSION-macos-arm64.zip`: for Apple Silicon Macs.
 - `rockbox-library-manager-vVERSION-macos-x64.zip`: for Intel Macs.
   Extract the matching `.app` and move it to Applications.
@@ -35,8 +38,9 @@ secret handling and signed test builds.
 Every native archive has a `.sha256` file. Compare it with `Get-FileHash` on
 Windows, `shasum -a 256` on macOS, or `sha256sum` on Linux.
 
-FFmpeg is **not bundled**. Artwork and scanning work without it; audio conversion
-requires a separate FFmpeg installation. Use Settings to select its full path,
+FFmpeg is **not bundled**. Artwork and normal library scans work without it.
+FLAC conversion and **Audio integrity** require a separate FFmpeg installation.
+Use Settings to select its full path,
 especially on macOS where Finder's PATH differs from a terminal's PATH.
 On frozen Linux builds, external FFmpeg and the file manager inherit the
 original system library search path rather than PyInstaller's bundled paths.
@@ -77,7 +81,8 @@ See the tap README for migration from a manually installed app and maintenance.
 The command-line executable shares the same application and retains existing
 `artwork`, `artist`, `album`, `both` and credential-management commands.
 
-Windows, from the extracted directory:
+Windows, from the extracted directory in Command Prompt or PowerShell (a
+console program needs an executable of its own on Windows):
 
 ```powershell
 .\rockbox-library-manager.exe --version
@@ -123,6 +128,11 @@ native drag and drop, exercise SQLite scanning, FLAC tags, JPEG resizing and
 verified backups, and check CLI help/version dispatch and HTTPS certificate data.
 If FFmpeg is installed, they also perform and verify a real audio conversion.
 CI requires that FFmpeg check to run; FFmpeg is still not included in downloads.
+On Intel Macs the workflow uses the FFmpeg executable from a pinned
+`imageio-ffmpeg` wheel and installs the SDL2 headers and configuration tool
+from an upstream release. Both downloads are checked against SHA-256 digests
+and stay in the runner's temporary directory. This avoids compiling the
+Homebrew FFmpeg dependency tree during Intel builds.
 The new PodBox checks additionally exercise actual native database/artwork engines,
 decode and analyse a WAV through the bundled host codec, and export a numerical EQ
 refit. Helpers and `.codec` libraries are part of Mac signing/notarization. Their

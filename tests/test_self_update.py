@@ -73,6 +73,15 @@ class DownloadTests(unittest.TestCase):
         self.assertFalse(session.trust_env)
         self.assertEqual([p.name for p in self.folder.iterdir()], [NAME])
 
+    def test_other_downloads_are_untouched_on_failure_and_success(self):
+        other = self.folder / f".{NAME}.part"
+        other.write_bytes(b"unfinished concurrent transfer")
+        with self.assertRaisesRegex(su.UpdateError, "404"):
+            self.fetch(Response(404))
+        self.assertEqual(other.read_bytes(), b"unfinished concurrent transfer")
+        self.fetch(Response(200, PAYLOAD))
+        self.assertEqual(other.read_bytes(), b"unfinished concurrent transfer")
+
     def test_untrusted_or_mismatched_downloads_are_never_kept(self):
         cancelled = threading.Event()
         cancelled.set()

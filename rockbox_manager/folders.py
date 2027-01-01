@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from . import artwork_engine as engine
+from . import tags
 from .library import LibraryItem
 
 
@@ -198,12 +199,7 @@ def consolidate_artist_folders(
         progress(f"Updating ALBUMARTIST to {canonical}")
         for audio_path in engine.iter_audio_files(target):
             try:
-                audio = engine.MutagenFile(str(audio_path), easy=True)
-                if audio is None:
-                    raise RuntimeError("unsupported metadata")
-                audio["albumartist"] = [canonical]
-                audio.save()
-                tag_changed += 1
+                tag_changed += tags.write_edits(audio_path, {"albumartist": ("set", canonical)})
             except Exception as exc:
                 tag_failed.append(f"{audio_path.name}: {exc}")
 

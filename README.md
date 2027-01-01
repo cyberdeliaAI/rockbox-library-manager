@@ -54,8 +54,9 @@ Download the package for your system from
 | Linux, x86-64 | `linux-x64.tar.gz` | Extract and run `./"Rockbox Library Manager"` inside the extracted folder. |
 
 No Python installation is needed. On Windows and Linux, keep the program next
-to its `_internal` folder. FFmpeg is only needed to convert audio: install it
-separately and select it in **Settings**.
+to its `_internal` folder. For FLAC conversion or **Audio integrity**, install
+FFmpeg separately and select it in **Settings**. Library scans and artwork
+work without it.
 
 On macOS you can also install with [Homebrew](https://github.com/cyberdeliaAI/homebrew-apps):
 

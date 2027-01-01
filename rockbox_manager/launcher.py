@@ -35,6 +35,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args and len(args) > 1:
             print("ERROR: the gui command does not take additional arguments.", file=sys.stderr)
             return 2
+        from . import frozen_runtime
+        if not args and frozen_runtime.open_windowed_app():
+            return 0  # The Windows command-line executable was double-clicked; its console closes now.
         from . import gui
         return gui.main()
 

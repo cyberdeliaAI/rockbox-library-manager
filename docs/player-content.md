@@ -164,13 +164,25 @@ verified local backup; its tracks stay.
 the player:
 
 1. Choose the library folder (it must not be on the player) and tick artists,
-   albums and playlists, or **Sync all music in the library**. The selection and
+   albums and playlists, or **Sync all music**. The selection and
    library are remembered on the player.
 2. **Review changes** lists what will be added, updated and removed, what is
-   kept and why, the total size and whether it fits. **Sync now** stays disabled
-   until a review fits.
-3. Sync copies through hidden verified files, removes first (so freed space
-   counts), then copies tracks, then playlists.
+   kept and why, the total size and whether it fits. The estimate includes
+   space for each replacement alongside its previous version. Use **Previous**
+   and **Next** to see all rows, 250 at a time. Select a row to read or copy
+   the full path and note. **Show removals only** filters the display.
+   It never turns deletion on or limits what Sync applies.
+3. If **Choose playlist…** appears, review each list with repeated tracks
+   as described below. **Sync now** stays disabled until all decisions are
+   made and the plan fits. Changing the library path or selection clears
+   the review. **Review changes** starts a fresh comparison and resets choices.
+4. **Export full plan…** saves all pages, warnings and current choices in
+   a new JSON file outside the player, even when the display is filtered.
+   The export contains local paths and playlist information. Keep it private.
+   Export again after changing a choice to capture the final plan.
+5. **Sync now** asks you to confirm the full plan. Sync removes first (so
+   freed space counts), then copies tracks and finally playlists through
+   hidden verified files.
 
 Rules that keep your player safe:
 
@@ -188,21 +200,41 @@ Rules that keep your player safe:
   from this computer's list at the previous sync. When the player already has a
   changed list, the review shows **Record**: nothing is written except that list
   in the manifest, so later merges start from it.
+* **Repeated tracks.** When the two lists differ and repeated paths make
+  matching uncertain, compare the numbered **Merged**, **Player** and
+  **Computer** tabs. The suggested merge matches the first occurrence of
+  a path to the first, the second to the second, and so on. It puts a player
+  addition after the nearest preceding entry that survives, or first if
+  none survives. If the old list was `A A B`, the player has `A B` and this
+  computer has `A A B C`, the suggestion is `A B C`. Choose the suggestion,
+  keep the player's file untouched or use the computer's list. Closing the
+  window leaves the decision open. Replacing the list requires a verified
+  local backup. Selected music is still copied, and Sync keeps tracks still
+  needed by the selected player playlist when reviewing removals.
 * **Removing** is off by default. When on, it removes only unchanged copies whose
   source still exists on this computer (deselected). A copy whose source was
   deleted on this computer stays on the player. If more than half of the copied
   files are missing from the library, it is treated as unavailable and nothing
-  is removed.
+  is removed. Sync also keeps copies if a selected album or playlist is
+  unavailable or a selected playlist cannot be read. A directory read error
+  stops the review.
 * Names are compared the way FAT does (ignoring case) and in one Unicode form,
   so `Sigur Rós` written by macOS (decomposed) and by tags (precomposed) is the
   same name; a file already at a destination is checked again right before a
   copy is renamed into place.
-* "Unchanged on the player" means the recorded size and time; when only the
-  time differs (FAT stores local time, which Windows shifts at daylight-saving
-  changes) the recorded SHA-256 decides, and the new time is recorded.
+* Review compares size and time first. When only the time differs, the
+  recorded SHA-256 decides whether to refresh the timestamp. This handles
+  daylight-saving changes on FAT. Sync also checks the player file's SHA-256
+  before replacing or removing it, even when its size and timestamp match.
+  A reviewed merge uses the player's edited playlist as its comparison.
+  A changed local playlist requires a fresh review.
 * Before each copy is renamed into place, its SHA-256 is appended to a sync log
   on the player, and the result after renaming; an interrupted sync adopts a
   copy only when its bytes match. **Stop after this file** keeps completed work.
+  **Last completed sync** advances only when the run finishes without skipped
+  operations. A cancelled, partial or failed run is shown separately when the
+  manifest can be saved. A failed check before copying starts leaves the
+  manifest alone. **Warnings** and **Skipped** open the corresponding details.
 * Removals are checked again at sync time: a copy whose source disappeared after
   the review is kept. Playlists are written last and list only tracks that are
   this library's copies on the player. Album folders are cached by their file names, sizes and times,
@@ -218,9 +250,10 @@ format and a full decode are checked. The conversion happens in a local
 temporary folder; the library's files are never changed. Files with more than two
 channels, an embedded cuesheet or application data are copied as they are. The
 review counts the converted size generously (dither noise hardly compresses), so
-"fits" stays true. A file whose conversion fails is not copied and is reported;
-the rest of the sync goes on. The
-review shows each conversion; turning the option off later copies the originals
+"fits" allows for the larger output. A failed conversion is reported and the
+rest of the sync continues. Generated playlists omit tracks whose first copy
+failed. A later successful sync can add them back. The review shows each
+conversion. Turning the option off later copies the originals
 again. Play counts kept by the player can be read and exported in **Listening
 history → On the player**.
 
